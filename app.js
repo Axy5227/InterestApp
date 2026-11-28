@@ -361,32 +361,58 @@ function mountSavingsPeriod(root, onWithdrawalChange, signal) {
   const period = root.querySelector("#savings-period");
   const deposit = root.querySelector("#deposit_date");
   const withdrawal = root.querySelector("#withdrawal_date");
-  const dateField = root.querySelector("#withdrawal-date-field");
-  const termFields = root.querySelector("#term-fields");
+  const mode = root.querySelector("#period-mode");
   const length = root.querySelector("#term_length");
   const unit = root.querySelector("#term_unit");
   const preview = root.querySelector("#term-preview");
-  const formatDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+  const dayMilliseconds = 86400000;
 
   function updatePeriod() {
-    const byTerm = period.querySelector('[name="period_mode"]:checked').value === "term";
-    dateField.hidden = byTerm;
-    withdrawal.disabled = byTerm;
-    withdrawal.required = !byTerm;
-    termFields.hidden = !byTerm;
+    const byTerm = mode.value === "term";
+    const { months: factor, max } = unit.selectedOptions[0].dataset;
     length.required = byTerm;
+    withdrawal.required = !byTerm;
+    if (byTerm) {
+      const count = length.value.trim();
+      const valid = /^\d+$/.test(count) && Number(count) >= 1 && Number(count) <= Number(max);
+      const end = valid ? addCalendarMonths(deposit.value, Number(count) * Number(factor)) : null;
+      withdrawal.value = end?.toISOString().slice(0, 10) ?? "";
+    }
 
-    const count = length.value.trim();
-    const { months, max } = unit.selectedOptions[0].dataset;
-    const validLength = /^\d+$/.test(count) && Number(count) >= 1 && Number(count) <= Number(max);
-    const termEnd = byTerm && validLength ? addCalendarMonths(deposit.value, Number(count) * Number(months)) : null;
-    preview.hidden = !termEnd;
-    const message = termEnd ? "Withdrawal date " + formatDate.format(termEnd) : "";
+    let message = "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(deposit.value) && /^\d{4}-\d{2}-\d{2}$/.test(withdrawal.value) &&
+        withdrawal.value >= deposit.value) {
+      const [startYear, startMonth] = deposit.value.split("-").map(Number);
+      const [endYear, endMonth] = withdrawal.value.split("-").map(Number);
+      const end = new Date(withdrawal.value);
+      let months = 12 * (endYear - startYear) + endMonth - startMonth;
+      if (addCalendarMonths(deposit.value, months) > end) months--;
+      const days = (end - addCalendarMonths(deposit.value, months)) / dayMilliseconds;
+      if (!byTerm) length.value = months % Number(factor) === 0 ? String(months / Number(factor)) : "";
+      const parts = [[Math.floor(months / 12), "year"], [months % 12, "month"], [days, "day"]]
+        .filter(([value]) => value > 0)
+        .map(([value, label]) => value + " " + label + (value === 1 ? "" : "s"));
+      message = "Actual term · " + (parts.join(", ") || "0 days");
+    } else if (!byTerm) {
+      length.value = "";
+    }
+    preview.hidden = !message;
     if (preview.textContent !== message) preview.textContent = message;
-    onWithdrawalChange(byTerm ? termEnd?.toISOString().slice(0, 10) ?? "" : withdrawal.value);
+    onWithdrawalChange(withdrawal.value);
   }
 
-  period.addEventListener("input", updatePeriod, { signal });
+  period.addEventListener("input", event => {
+    if (event.target === length) mode.value = "term";
+    if (event.target === withdrawal) mode.value = "date";
+    if (event.target === unit && withdrawal.value) {
+      const previous = mode.value;
+      mode.value = "date";
+      updatePeriod();
+      if (previous === "term" && length.value) mode.value = "term";
+      return;
+    }
+    updatePeriod();
+  }, { signal });
   updatePeriod();
 }
 
@@ -435,6 +461,62 @@ function mountInterestOptions(root, signal) {
   updatePayout();
 }
 
+function mountGoose(root, signal) {
+  const goose = root.querySelector(".goose");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const routes = [
+    { edge: "bottom", fromRight: true },
+    { edge: "top", fromRight: false },
+    { edge: "bottom", fromRight: false },
+    { edge: "top", fromRight: true },
+  ];
+  let routeIndex = 0;
+  let timer;
+  let walk;
+
+  function finishVisit() {
+    if (signal.aborted) return;
+    goose.hidden = true;
+    walk?.cancel();
+    walk = undefined;
+    if (!reducedMotion.matches) timer = window.setTimeout(visit, 14000);
+  }
+
+  function visit() {
+    if (document.hidden) {
+      timer = window.setTimeout(visit, 3000);
+      return;
+    }
+    const { edge, fromRight } = routes[routeIndex++ % routes.length];
+    const width = document.documentElement.clientWidth;
+    const travel = Math.min(165, width * 0.36);
+    const start = fromRight ? width + 4 : -54;
+    const end = fromRight ? width - travel : travel - 54;
+    goose.dataset.edge = edge;
+    goose.dataset.facing = fromRight ? "left" : "right";
+    goose.hidden = false;
+
+    if (reducedMotion.matches || typeof goose.animate !== "function") {
+      goose.style.left = Math.max(0, width - 62) + "px";
+      timer = window.setTimeout(finishVisit, 2500);
+      return;
+    }
+    walk = goose.animate([
+      { transform: "translateX(" + start + "px)", opacity: 1 },
+      { transform: "translateX(" + (end + (start - end) * 0.2) + "px)", opacity: 1, offset: 0.8 },
+      { transform: "translateX(" + end + "px)", opacity: 0 },
+    ], { duration: 4400, fill: "forwards" });
+    walk.finished.then(finishVisit, () => {});
+  }
+
+  timer = window.setTimeout(visit, 2300);
+  signal.addEventListener("abort", () => {
+    window.clearTimeout(timer);
+    walk?.cancel();
+    goose.hidden = true;
+  }, { once: true });
+}
+
 function mountSavings(root, onSubmit) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -444,6 +526,7 @@ function mountSavings(root, onSubmit) {
   for (const field of fields) mountAmountField(field, selection, signal);
   mountCurrency(root, selection, fields, chart?.dataset.currency, signal);
   mountInterestOptions(root, signal);
+  mountGoose(root, signal);
   if (chart) {
     const option = Array.from(selection.options).find(option => option.value === chart.dataset.currency);
     mountGrowthChart(chart, currencyDetails(option), signal);

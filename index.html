@@ -57,14 +57,8 @@
           </fieldset>
           <fieldset class="form-section" id="savings-period">
             <legend>Savings period</legend>
-            <fieldset id="period-mode" aria-describedby="period_mode-error"$period_mode_invalid>
-              <legend>Set withdrawal by</legend>
-              <div class="choice-options">
-                <label><input type="radio" name="period_mode" value="date"$period_date_checked><span>Date</span></label>
-                <label><input type="radio" name="period_mode" value="term"$period_term_checked><span>Term</span></label>
-              </div>
-              <p class="field-error" id="period_mode-error">$period_mode_error</p>
-            </fieldset>
+            <input id="period-mode" type="hidden" name="period_mode" value="$period_mode">
+            <p class="field-error" id="period_mode-error">$period_mode_error</p>
             <div class="field-pair">
               <div class="field">
                 <label for="deposit_date">Deposit date</label>
@@ -101,6 +95,7 @@
                 </div>
               </div>
               <p class="help" id="term-preview" role="status" hidden></p>
+              <noscript><p class="help">To calculate from a term length, leave the withdrawal date blank.</p></noscript>
             </div>
             <div class="field">
               <label for="maturity_date">Maturity date <span class="optional">(optional)</span></label>
@@ -156,6 +151,12 @@
         <p class="method">Interest accrues monthly, with partial months prorated by days. Early withdrawal uses the non-term rate. After maturity, the non-term rate applies to the remaining days. Amounts exclude tax and fees.</p>
       </section>
       <div class="results">$results</div>
+    </div>
+    <div class="goose" aria-hidden="true" hidden>
+      <div class="goose-bird">
+        <i class="goose-foot"></i><i class="goose-foot"></i>
+        <i class="goose-body"></i><i class="goose-neck"></i><i class="goose-head"></i>
+      </div>
     </div>
   </main>
 </body>

@@ -49,8 +49,6 @@ fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
 .form-section > legend { margin-bottom: 9px; padding: 0; color: var(--accent); font-size: .8rem; letter-spacing: .025em; }
 .rate-preview { padding: 8px 10px; border-radius: 9px; background: var(--accent-tint); color: var(--accent-deep); font-size: .81rem; }
 .field-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr)); gap: 11px; }
-#savings-period:has([name="period_mode"][value="date"]:checked) #term-fields,
-#savings-period:has([name="period_mode"][value="term"]:checked) #withdrawal-date-field { display: none; }
 .term-entry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #term-preview { margin-top: 6px; color: var(--accent-deep); font-weight: 600; }
 label, legend { display: block; margin-bottom: 5px; font-size: .9rem; font-weight: 650; }
@@ -126,6 +124,26 @@ th, td { padding: 8px 9px; border-bottom: 1px solid var(--edge); text-align: rig
 th:first-child { text-align: left; }
 thead { background: var(--field); }
 .empty p { margin-top: 8px; color: var(--muted); }
+
+.goose { position: fixed; bottom: 8px; left: 0; z-index: 3; width: 54px; height: 45px; pointer-events: none; }
+.goose[data-edge="top"] { top: 8px; bottom: auto; }
+.goose-bird { position: relative; width: 100%; height: 100%; }
+.goose[data-facing="left"] .goose-bird { transform: scaleX(-1); }
+.goose-bird i, .goose-head::before, .goose-head::after { position: absolute; display: block; }
+.goose-body { left: 4px; top: 22px; width: 33px; height: 17px; border: 1px solid #526960; border-radius: 49% 43% 46% 55%; background: #fffdf2; box-shadow: inset 1px -4px #dce6df; }
+.goose-neck { left: 29px; top: 10px; width: 8px; height: 22px; border-radius: 60% 30% 40% 60%; background: #fffdf2; box-shadow: 1px 0 #526960; transform: rotate(13deg); }
+.goose-head { left: 31px; top: 7px; width: 13px; height: 10px; border: 1px solid #526960; border-radius: 55%; background: #fffdf2; }
+.goose-head::before { content: ""; top: 4px; right: -7px; width: 7px; height: 4px; border-radius: 0 60% 55% 0; background: #c5712e; }
+.goose-head::after { content: ""; top: 2px; right: 2px; width: 2px; height: 2px; border-radius: 50%; background: #172f28; }
+.goose-foot { top: 35px; left: 15px; width: 4px; height: 9px; border-radius: 2px; background: #b76328; transform-origin: top; }
+.goose-foot:nth-child(2) { left: 23px; animation-delay: -180ms; }
+@keyframes goose-step {
+  0%, 100% { transform: rotate(-24deg); }
+  50% { transform: rotate(24deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .goose-foot { animation: goose-step 360ms ease-in-out infinite; }
+}
 
 @keyframes appear {
   from { opacity: 0; transform: translateY(8px); }

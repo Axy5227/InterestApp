@@ -373,6 +373,8 @@ def render(fields: dict[str, str], submitted: bool = False, *, template: Templat
     if period_mode not in PERIOD_MODES:
         errors["period_mode"] = "Choose a withdrawal date or a term length."
         period_mode = DEFAULTS["period_mode"]
+    if not fields["withdrawal_date"] and fields["term_length"].strip():
+        period_mode = "term"
     dates = read_dates(fields, errors, period_mode)
     term = read_term(dates, errors)
     plan = read_rate_plan(numbers, dates, term, errors) if term is not None else None
@@ -386,8 +388,7 @@ def render(fields: dict[str, str], submitted: bool = False, *, template: Templat
     data = {name: escape(value, quote=True) for name, value in fields.items()}
     if period_mode == "term" and "withdrawal_date" in dates:
         data["withdrawal_date"] = dates["withdrawal_date"].isoformat()
-    for option in PERIOD_MODES:
-        data[f"period_{option}_checked"] = " checked" if period_mode == option else ""
+    data["period_mode"] = period_mode
     data["term_unit_options"] = "\n".join(
         f'<option value="{unit}" data-months="{months}" data-max="{MAX_TERM_MONTHS // months}"'
         f'{" selected" if unit == fields["term_unit"] else ""}>{unit.title()}</option>'
