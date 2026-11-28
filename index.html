@@ -55,8 +55,16 @@
               <p class="field-error" id="monthly-error">$monthly_error</p>
             </div>
           </fieldset>
-          <fieldset class="form-section">
+          <fieldset class="form-section" id="savings-period">
             <legend>Savings period</legend>
+            <fieldset id="period-mode" aria-describedby="period_mode-error"$period_mode_invalid>
+              <legend>Set withdrawal by</legend>
+              <div class="choice-options">
+                <label><input type="radio" name="period_mode" value="date"$period_date_checked><span>Date</span></label>
+                <label><input type="radio" name="period_mode" value="term"$period_term_checked><span>Term</span></label>
+              </div>
+              <p class="field-error" id="period_mode-error">$period_mode_error</p>
+            </fieldset>
             <div class="field-pair">
               <div class="field">
                 <label for="deposit_date">Deposit date</label>
@@ -65,13 +73,34 @@
                 </div>
                 <p class="field-error" id="deposit_date-error">$deposit_date_error</p>
               </div>
-              <div class="field">
+              <div class="field" id="withdrawal-date-field">
                 <label for="withdrawal_date">Withdrawal date</label>
                 <div class="control">
-                  <input id="withdrawal_date" name="withdrawal_date" type="date" max="9999-12-31" required value="$withdrawal_date" aria-describedby="withdrawal_date-error"$withdrawal_date_invalid>
+                  <input id="withdrawal_date" name="withdrawal_date" type="date" max="9999-12-31" value="$withdrawal_date" aria-describedby="withdrawal_date-error"$withdrawal_date_invalid>
                 </div>
                 <p class="field-error" id="withdrawal_date-error">$withdrawal_date_error</p>
               </div>
+            </div>
+            <div id="term-fields">
+              <div class="field-pair term-entry">
+                <div class="field">
+                  <label for="term_length">Term length</label>
+                  <div class="control">
+                    <input id="term_length" name="term_length" inputmode="numeric" maxlength="3" value="$term_length" aria-describedby="term_length-error"$term_length_invalid>
+                  </div>
+                  <p class="field-error" id="term_length-error">$term_length_error</p>
+                </div>
+                <div class="field">
+                  <label for="term_unit">Term unit</label>
+                  <div class="control">
+                    <select id="term_unit" name="term_unit" aria-describedby="term_unit-error"$term_unit_invalid>
+                      $term_unit_options
+                    </select>
+                  </div>
+                  <p class="field-error" id="term_unit-error">$term_unit_error</p>
+                </div>
+              </div>
+              <p class="help" id="term-preview" role="status" hidden></p>
             </div>
             <div class="field">
               <label for="maturity_date">Maturity date <span class="optional">(optional)</span></label>

@@ -27,9 +27,13 @@ DEFAULTS = {
     "initial": "100.000.000", "monthly": "5.000.000", "fixed_rate": "3.5", "non_term_rate": "0.5",
     "deposit_date": "", "withdrawal_date": "", "maturity_date": "", "method": "compound",
     "currency": "VND", "payout": "end",
+    "period_mode": "date", "term_length": "", "term_unit": "months",
 }
 AMOUNT_FIELDS = ("initial", "monthly")
 DATE_FIELDS = ("deposit_date", "withdrawal_date", "maturity_date")
+PERIOD_MODES = ("date", "term")
+TERM_UNITS = {"months": 1, "years": 12}
+MAX_TERM_MONTHS = 600
 ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 WHOLE_NUMBER = re.compile(r"[0-9]+")
 RATE_NUMBER = re.compile(r"[0-9]+(?:[,.][0-9]{1,2})?")
@@ -264,9 +268,32 @@ def read_numbers(fields: dict[str, str], currency: Currency = DEFAULT_CURRENCY) 
     return numbers, errors
 
 
-def read_dates(fields: dict[str, str], errors: dict[str, str]) -> dict[str, date]:
+def withdrawal_after_term(fields: dict[str, str], deposit: Optional[date], errors: dict[str, str]) -> Optional[date]:
+    unit = fields["term_unit"]
+    if unit not in TERM_UNITS:
+        errors["term_unit"] = "Choose months or years."
+        return None
+    months_per_unit = TERM_UNITS[unit]
+    maximum = MAX_TERM_MONTHS // months_per_unit
+    raw = fields["term_length"].strip()
+    length = int(raw) if WHOLE_NUMBER.fullmatch(raw) else 0
+    if not 1 <= length <= maximum:
+        errors["term_length"] = f"Enter a whole number from 1 to {maximum} {unit}."
+        return None
+    if deposit is None:
+        return None
+    try:
+        return add_months(deposit, length * months_per_unit)
+    except ValueError:
+        errors["term_length"] = "Choose a term that ends on or before 31 Dec 9999."
+        return None
+
+
+def read_dates(fields: dict[str, str], errors: dict[str, str], period_mode: str = "date") -> dict[str, date]:
     dates = {}
     for name in DATE_FIELDS:
+        if name == "withdrawal_date" and period_mode == "term":
+            continue
         raw = fields[name]
         if name == "maturity_date" and not raw:
             continue
@@ -276,6 +303,10 @@ def read_dates(fields: dict[str, str], errors: dict[str, str]) -> dict[str, date
             dates[name] = date.fromisoformat(raw)
         except ValueError:
             errors[name] = f"Enter a valid {name.replace('_', ' ')}."
+    if period_mode == "term":
+        withdrawal = withdrawal_after_term(fields, dates.get("deposit_date"), errors)
+        if withdrawal is not None:
+            dates["withdrawal_date"] = withdrawal
     return dates
 
 
@@ -288,7 +319,7 @@ def read_term(dates: dict[str, date], errors: dict[str, str]) -> Optional[Term]:
         errors["withdrawal_date"] = "Choose a withdrawal date on or after the deposit date."
         return None
     term = Term.between(start, end)
-    if (term.months, term.days) > (600, 0):
+    if (term.months, term.days) > (MAX_TERM_MONTHS, 0):
         errors["withdrawal_date"] = "Choose a withdrawal date within 50 years of the deposit date."
         return None
     return term
@@ -332,12 +363,17 @@ def read_rate_plan(numbers: dict[str, Decimal], dates: dict[str, date], term: Te
 
 
 def render(fields: dict[str, str], submitted: bool = False, *, template: Template = PAGE) -> bytes:
+    fields = {**DEFAULTS, **fields}
     code = fields.get("currency") or DEFAULT_CURRENCY.code
     currency = CURRENCIES.get(code, DEFAULT_CURRENCY)
     numbers, errors = read_numbers(fields, currency)
     if code not in CURRENCIES:
         errors["currency"] = "Choose a supported currency."
-    dates = read_dates(fields, errors)
+    period_mode = fields["period_mode"] or DEFAULTS["period_mode"]
+    if period_mode not in PERIOD_MODES:
+        errors["period_mode"] = "Choose a withdrawal date or a term length."
+        period_mode = DEFAULTS["period_mode"]
+    dates = read_dates(fields, errors, period_mode)
     term = read_term(dates, errors)
     plan = read_rate_plan(numbers, dates, term, errors) if term is not None else None
     method = fields["method"]
@@ -348,6 +384,15 @@ def render(fields: dict[str, str], submitted: bool = False, *, template: Templat
         errors["payout"] = "Choose an interest payout schedule."
         payout = DEFAULTS["payout"]
     data = {name: escape(value, quote=True) for name, value in fields.items()}
+    if period_mode == "term" and "withdrawal_date" in dates:
+        data["withdrawal_date"] = dates["withdrawal_date"].isoformat()
+    for option in PERIOD_MODES:
+        data[f"period_{option}_checked"] = " checked" if period_mode == option else ""
+    data["term_unit_options"] = "\n".join(
+        f'<option value="{unit}" data-months="{months}" data-max="{MAX_TERM_MONTHS // months}"'
+        f'{" selected" if unit == fields["term_unit"] else ""}>{unit.title()}</option>'
+        for unit, months in TERM_UNITS.items()
+    )
     data["currency"] = currency.code
     data["amount_inputmode"] = "decimal" if currency.places else "numeric"
     data["amount_help"] = f"Enter an amount in {currency.code}, e.g. {currency.example}."

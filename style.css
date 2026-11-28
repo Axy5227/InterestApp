@@ -49,6 +49,10 @@ fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
 .form-section > legend { margin-bottom: 9px; padding: 0; color: var(--accent); font-size: .8rem; letter-spacing: .025em; }
 .rate-preview { padding: 8px 10px; border-radius: 9px; background: var(--accent-tint); color: var(--accent-deep); font-size: .81rem; }
 .field-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr)); gap: 11px; }
+#savings-period:has([name="period_mode"][value="date"]:checked) #term-fields,
+#savings-period:has([name="period_mode"][value="term"]:checked) #withdrawal-date-field { display: none; }
+.term-entry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#term-preview { margin-top: 6px; color: var(--accent-deep); font-weight: 600; }
 label, legend { display: block; margin-bottom: 5px; font-size: .9rem; font-weight: 650; }
 .optional { color: var(--muted); font-weight: 400; }
 

@@ -347,9 +347,51 @@ function mountGrowthChart(container, currency, signal) {
   }, { once: true });
 }
 
-function mountInterestOptions(root, signal) {
+function addCalendarMonths(isoDate, months) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const end = new Date(0);
+  end.setUTCFullYear(year, month + months, 0);
+  if (end.getUTCFullYear() > 9999) return null;
+  end.setUTCDate(Math.min(day, end.getUTCDate()));
+  return end;
+}
+
+function mountSavingsPeriod(root, onWithdrawalChange, signal) {
+  const period = root.querySelector("#savings-period");
   const deposit = root.querySelector("#deposit_date");
   const withdrawal = root.querySelector("#withdrawal_date");
+  const dateField = root.querySelector("#withdrawal-date-field");
+  const termFields = root.querySelector("#term-fields");
+  const length = root.querySelector("#term_length");
+  const unit = root.querySelector("#term_unit");
+  const preview = root.querySelector("#term-preview");
+  const formatDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+
+  function updatePeriod() {
+    const byTerm = period.querySelector('[name="period_mode"]:checked').value === "term";
+    dateField.hidden = byTerm;
+    withdrawal.disabled = byTerm;
+    withdrawal.required = !byTerm;
+    termFields.hidden = !byTerm;
+    length.required = byTerm;
+
+    const count = length.value.trim();
+    const { months, max } = unit.selectedOptions[0].dataset;
+    const validLength = /^\d+$/.test(count) && Number(count) >= 1 && Number(count) <= Number(max);
+    const termEnd = byTerm && validLength ? addCalendarMonths(deposit.value, Number(count) * Number(months)) : null;
+    preview.hidden = !termEnd;
+    const message = termEnd ? "Withdrawal date " + formatDate.format(termEnd) : "";
+    if (preview.textContent !== message) preview.textContent = message;
+    onWithdrawalChange(byTerm ? termEnd?.toISOString().slice(0, 10) ?? "" : withdrawal.value);
+  }
+
+  period.addEventListener("input", updatePeriod, { signal });
+  updatePeriod();
+}
+
+function mountInterestOptions(root, signal) {
+  const deposit = root.querySelector("#deposit_date");
   const maturity = root.querySelector("#maturity_date");
   const preview = root.querySelector("#rate-preview");
   const fixedField = root.querySelector("#fixed-rate-field");
@@ -363,11 +405,11 @@ function mountInterestOptions(root, signal) {
     beginning: "Interest for the remaining term is paid upfront whenever a deposit is made.",
   };
 
-  function updateRates() {
-    const valid = deposit.value && withdrawal.value && withdrawal.value >= deposit.value &&
+  function updateRates(withdrawal) {
+    const valid = deposit.value && withdrawal && withdrawal >= deposit.value &&
       (!maturity.value || maturity.value > deposit.value);
-    const fixedApplies = Boolean(maturity.value && withdrawal.value >= maturity.value);
-    const nonTermApplies = !fixedApplies || withdrawal.value !== maturity.value;
+    const fixedApplies = Boolean(maturity.value && withdrawal >= maturity.value);
+    const nonTermApplies = !fixedApplies || withdrawal !== maturity.value;
     fixedField.hidden = Boolean(valid && !fixedApplies);
     nonTermField.hidden = Boolean(valid && !nonTermApplies);
     preview.hidden = !valid;
@@ -388,9 +430,8 @@ function mountInterestOptions(root, signal) {
     payoutHelp.textContent = payoutCopy[value];
   }
 
-  for (const field of [deposit, withdrawal, maturity]) field.addEventListener("input", updateRates, { signal });
+  mountSavingsPeriod(root, updateRates, signal);
   payout.addEventListener("change", updatePayout, { signal });
-  updateRates();
   updatePayout();
 }
 
