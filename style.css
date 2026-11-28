@@ -11,6 +11,8 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 body { margin: 0; }
 h1, h2, p, dl, dd { margin: 0; }
 .shell { max-width: 1176px; margin: auto; padding: 52px 28px 64px; }
@@ -21,6 +23,9 @@ h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.07; letter-spacing: -.0
 .card { min-width: 0; padding: 26px; background: #fff; border: 1px solid var(--edge); border-radius: 18px; }
 h2 { font-size: 1.19rem; line-height: 1.35; letter-spacing: -.018em; }
 form { display: grid; gap: 15px; margin-top: 19px; }
+.form-section { display: grid; gap: 13px; padding-bottom: 15px; border-bottom: 1px solid var(--edge); }
+.form-section > legend { margin-bottom: 9px; padding: 0; color: #294d77; font-size: .8rem; letter-spacing: .025em; }
+.rate-preview { padding: 8px 10px; border-radius: 8px; background: #edf4fd; color: #254d7e; font-size: .8rem; }
 .field-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr)); gap: 12px; }
 label, legend { display: block; margin-bottom: 5px; font-size: .91rem; font-weight: 650; }
 .optional { color: var(--muted); font-weight: 400; }
@@ -33,10 +38,11 @@ fieldset[aria-invalid=true] .method-options label { border-color: #aa3339; }
 .control { display: flex; align-items: center; border: 1px solid #a9b9cf; background: #f8fafd; border-radius: 9px; }
 .control:focus-within { outline: 2px solid #397bd3; outline-offset: 2px; }
 .control:has([aria-invalid=true]) { border-color: #aa3339; }
-.control input { min-width: 0; width: 100%; padding: 9px 12px; font: inherit; color: inherit; background: transparent; border: 0; border-radius: 9px; outline: 0; }
+.control input, .control select { min-width: 0; width: 100%; padding: 9px 12px; font: inherit; color: inherit; background: transparent; border: 0; border-radius: 9px; outline: 0; }
 .control span { padding: 0 12px; color: var(--muted); font-size: .88rem; }
 .help, .field-error { margin-top: 4px; font-size: .8rem; color: var(--muted); }
-.field-error:empty { display: none; }
+.amount-words { color: #294d77; font-weight: 600; overflow-wrap: anywhere; }
+.field-error:empty, .currency-note:empty, .amount-words:empty { display: none; }
 .field-error, .form-error { color: #9b262e; }
 .form-error { font-size: .9rem; }
 button { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 14px; margin-top: 3px; border: 0; border-radius: 9px; background: #204f90; color: #fff; cursor: pointer; font: inherit; font-weight: 650; text-align: left; }
@@ -61,12 +67,17 @@ button span { font-size: 1.18rem; line-height: 1; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .line-key { width: 16px; border-top: 3px solid #204f90; }
 .deposit-key { border-top: 3px dashed #9b5b18; }
+.interest-key { border-color: #08766a; }
+.chart-views { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.chart-views label { display: flex; align-items: center; gap: 5px; margin: 0; padding: 5px 9px; background: #f4f6fa; border: 1px solid var(--edge); border-radius: 8px; cursor: pointer; font-size: .8rem; }
+.chart-views label:has(:checked) { color: #204f90; background: #eaf3ff; border-color: #7ba2d9; }
+.chart-views input { margin: 0; accent-color: #204f90; }
 .chart-scale { margin-top: 10px; color: var(--muted); font-size: .75rem; }
 .chart { display: block; width: 100%; height: 175px; cursor: crosshair; }
 .chart-date { display: flex; justify-content: space-between; gap: 6px; margin: 8px 0 3px; font-size: .8rem; }
 .selected-date { color: #204f90; }
 #chart-date { display: block; width: 100%; margin: 0; accent-color: #204f90; }
-.chart-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; margin-top: 8px; padding: 9px 10px; background: #f4f6fa; border-radius: 8px; }
+.chart-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin-top: 8px; padding: 9px 10px; background: #f4f6fa; border-radius: 8px; }
 .chart-values dt { color: var(--muted); font-size: .74rem; }
 .chart-values dd { font-size: .8rem; font-weight: 650; overflow-wrap: anywhere; }
 details { margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--edge); }
@@ -86,5 +97,4 @@ thead { background: #f4f6fa; }
 
 @media (max-width: 360px) {
   .breakdown { grid-template-columns: 1fr; }
-  .chart-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

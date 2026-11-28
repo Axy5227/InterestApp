@@ -23,10 +23,10 @@ PAGE = Template((ROOT / "index.html").read_text(encoding="utf-8"))
 FRAGMENT = Template(PAGE.template.partition("<body>")[2].partition("</body>")[0])
 STYLES = (ROOT / "style.css").read_bytes()
 SCRIPTS = (ROOT / "app.js").read_bytes()
-DONG = Decimal("1")
 DEFAULTS = {
     "initial": "100.000.000", "monthly": "5.000.000", "fixed_rate": "3.5", "non_term_rate": "0.5",
     "deposit_date": "", "withdrawal_date": "", "maturity_date": "", "method": "compound",
+    "currency": "VND", "payout": "end",
 }
 AMOUNT_FIELDS = ("initial", "monthly")
 DATE_FIELDS = ("deposit_date", "withdrawal_date", "maturity_date")
@@ -35,12 +35,42 @@ WHOLE_NUMBER = re.compile(r"[0-9]+")
 RATE_NUMBER = re.compile(r"[0-9]+(?:[,.][0-9]{1,2})?")
 GROUPED_AMOUNT = re.compile(r"[0-9]{1,3}([,. ])[0-9]{3}(?:\1[0-9]{3})*")
 METHODS = {"simple": "Simple interest", "compound": "Compound interest"}
-LIMITS = {
-    "initial": (Decimal("0"), Decimal("1000000000000"), "Enter a whole amount between 0 and 1.000.000.000.000 VND."),
-    "monthly": (Decimal("0"), Decimal("10000000000"), "Enter a whole amount between 0 and 10.000.000.000 VND."),
-    "fixed_rate": (Decimal("0"), Decimal("100"), "Enter a fixed-term rate between 0 and 100%, with up to two decimal places."),
-    "non_term_rate": (Decimal("0"), Decimal("100"), "Enter a non-term rate between 0 and 100%, with up to two decimal places."),
+PAYOUTS = {
+    "monthly": "Monthly interest",
+    "end": "Interest at end of term",
+    "beginning": "Interest at beginning of term",
 }
+AMOUNT_LIMITS = {"initial": Decimal("1000000000000"), "monthly": Decimal("10000000000")}
+RATE_LABELS = {"fixed_rate": "fixed-term", "non_term_rate": "non-term"}
+
+
+@dataclass(frozen=True)
+class Currency:
+    code: str
+    name: str
+    locale: str
+    grouping: str
+    decimal: str
+    places: int
+
+    def amount(self, value: Decimal) -> str:
+        return f"{value:,.{self.places}f}".translate(str.maketrans({",": self.grouping, ".": self.decimal}))
+
+    def money(self, value: Decimal) -> str:
+        return f"{self.amount(value)} {self.code}"
+
+    @property
+    def example(self) -> str:
+        return self.amount(Decimal("1234.56") if self.places else Decimal("1000000"))
+
+
+CURRENCIES = {currency.code: currency for currency in (
+    Currency("VND", "Vietnamese đồng", "vi-VN", ".", ",", 0),
+    Currency("DKK", "Danish krone", "da-DK", ".", ",", 2),
+    Currency("EUR", "Euro", "de-DE", ".", ",", 2),
+    Currency("USD", "US dollar", "en-US", ",", ".", 2),
+)}
+DEFAULT_CURRENCY = CURRENCIES[DEFAULTS["currency"]]
 
 
 def add_months(start: date, months: int) -> date:
@@ -102,6 +132,8 @@ class Checkpoint:
     day: date
     deposited: Decimal
     balance: Decimal
+    interest_paid: Decimal = Decimal(0)
+    payment: Decimal = Decimal(0)
 
     @property
     def interest(self) -> Decimal:
@@ -110,75 +142,125 @@ class Checkpoint:
             return self.balance - self.deposited
 
 
-def calculate(initial: Decimal, monthly: Decimal, term: Term, plan: RatePlan, method: str) -> list[Checkpoint]:
-    """Accrue monthly interest and prorate the final incomplete month."""
+@dataclass(frozen=True)
+class Period:
+    start: date
+    end: date
+    month_days: int
+    full_month: bool
+
+
+def interest_periods(term: Term) -> list[Period]:
+    periods = []
+    previous = term.start
+    for month in range(1, term.months + bool(term.days) + 1):
+        full_month = month <= term.months
+        if full_month:
+            day = add_months(term.start, month)
+            month_days = (day - previous).days
+        else:
+            day = term.end
+            next_month = previous.month % 12 + 1
+            next_year = previous.year + (next_month == 1)
+            next_day = min(term.start.day, monthrange(next_year, next_month)[1])
+            month_days = monthrange(previous.year, previous.month)[1] - previous.day + next_day
+        periods.append(Period(previous, day, month_days, full_month))
+        previous = day
+    return periods
+
+
+def calculate(initial: Decimal, monthly: Decimal, term: Term, plan: RatePlan, method: str,
+              currency: Currency = DEFAULT_CURRENCY, payout: str = "end") -> list[Checkpoint]:
+    """Track funds and interest transfers at each relevant date."""
     if method not in METHODS:
         raise ValueError("Unknown interest method")
+    if payout not in PAYOUTS:
+        raise ValueError("Unknown interest payout")
     with localcontext() as context:
         context.prec = 80
-        compounds = method == "compound"
+        quantum = Decimal(1).scaleb(-currency.places)
+        periods = interest_periods(term)
+        rates = [plan.period_rate(period.start, period.end, period.month_days) for period in periods]
+        remaining = [Decimal(0)] * (len(periods) + 1)
+        if payout == "beginning":
+            for index in range(len(periods) - 1, -1, -1):
+                remaining[index] = rates[index] + remaining[index + 1]
+        compounds = method == "compound" and payout == "end"
+
+        def rounded(amount: Decimal) -> Decimal:
+            return amount.quantize(quantum, rounding=ROUND_HALF_UP)
+
         balance = initial
         deposited = initial
-        checkpoints = [Checkpoint(term.start, initial, initial)]
+        paid = rounded(initial * remaining[0])
+        checkpoints = [Checkpoint(term.start, initial, initial + paid, paid, paid)]
         interval = 1 if term.months < 12 else 12
-        previous = term.start
-        for month in range(1, term.months + bool(term.days) + 1):
-            full_month = month <= term.months
-            if full_month:
-                day = add_months(term.start, month)
-                month_days = (day - previous).days
-            else:
-                day = term.end
-                next_month = previous.month % 12 + 1
-                next_year = previous.year + (next_month == 1)
-                next_day = min(term.start.day, monthrange(next_year, next_month)[1])
-                month_days = monthrange(previous.year, previous.month)[1] - previous.day + next_day
-
+        for index, (period, rate) in enumerate(zip(periods, rates), start=1):
             interest_base = balance if compounds else deposited
-            if plan.change_date is not None and previous < plan.change_date < day:
-                at_maturity = balance + interest_base * plan.period_rate(previous, plan.change_date, month_days)
-                checkpoints.append(Checkpoint(plan.change_date, deposited, at_maturity.quantize(DONG, rounding=ROUND_HALF_UP)))
-            balance += interest_base * plan.period_rate(previous, day, month_days)
-            if full_month:
+            if plan.change_date is not None and period.start < plan.change_date < period.end:
+                partial_rate = plan.period_rate(period.start, plan.change_date, period.month_days)
+                accrued = interest_base * partial_rate if payout != "beginning" else Decimal(0)
+                checkpoints.append(Checkpoint(plan.change_date, deposited, rounded(balance + paid + accrued), paid))
+
+            payment = Decimal(0)
+            interest = interest_base * rate
+            if payout == "end":
+                balance += interest
+            elif payout == "monthly":
+                payment = rounded(interest)
+            elif period.full_month:
+                payment = rounded(monthly * remaining[index])
+            if period.full_month:
                 balance += monthly
                 deposited += monthly
-            if day in (term.end, plan.change_date) or month % interval == 0:
-                checkpoints.append(Checkpoint(day, deposited, balance.quantize(DONG, rounding=ROUND_HALF_UP)))
-            previous = day
+            if payout == "end" and period.end == term.end:
+                payment = rounded(balance) - deposited
+            paid += payment
+            if payment or period.end in (term.end, plan.change_date) or index % interval == 0:
+                total = balance if payout == "end" else balance + paid
+                checkpoints.append(Checkpoint(period.end, deposited, rounded(total), paid, payment))
         return checkpoints
 
 
-def format_dong(value: Decimal) -> str:
-    return f"{value:,.0f}".replace(",", ".")
+def parse_amount(raw: str, currency: Currency) -> Optional[Decimal]:
+    whole = raw.replace("\u00a0", " ").replace("\u202f", " ")
+    fraction = ""
+    if currency.places:
+        whole, marker, fraction = whole.partition(currency.decimal)
+        if marker and (not WHOLE_NUMBER.fullmatch(fraction) or len(fraction) > currency.places):
+            return None
+        if marker and not whole:
+            whole = "0"
+    grouped = GROUPED_AMOUNT.fullmatch(whole)
+    if grouped and (not currency.places or grouped[1] in (currency.grouping, " ")):
+        whole = whole.replace(grouped[1], "")
+    if not WHOLE_NUMBER.fullmatch(whole):
+        return None
+    return Decimal(f"{whole}.{fraction}" if fraction else whole)
 
 
-def money(value: Decimal) -> str:
-    return f"{format_dong(value)} VND"
-
-
-def read_numbers(fields: dict[str, str]) -> tuple[dict[str, Decimal], dict[str, str]]:
+def read_numbers(fields: dict[str, str], currency: Currency = DEFAULT_CURRENCY) -> tuple[dict[str, Decimal], dict[str, str]]:
     numbers = {}
     errors = {}
-    for name, (minimum, maximum, message) in LIMITS.items():
+    for name, maximum in AMOUNT_LIMITS.items():
         raw = fields[name].strip()
         if name == "monthly" and not raw:
             raw = "0"
-        if name in AMOUNT_FIELDS:
-            raw = raw.replace("\u00a0", " ").replace("\u202f", " ")
-            grouped = GROUPED_AMOUNT.fullmatch(raw)
-            if grouped:
-                raw = raw.replace(grouped[1], "")
-        elif not raw:
+        number = parse_amount(raw, currency)
+        if number is None or number > maximum:
+            kind = "a valid amount" if currency.places else "a whole amount"
+            errors[name] = f"Enter {kind} between 0 and {currency.money(maximum)}."
+        else:
+            numbers[name] = number
+    for name, label in RATE_LABELS.items():
+        raw = fields[name].strip()
+        if not raw:
             continue
-        pattern = WHOLE_NUMBER if name in AMOUNT_FIELDS else RATE_NUMBER
-        if not pattern.fullmatch(raw):
-            errors[name] = message
-            continue
-        number = Decimal(raw.replace(",", "."))
-        if not minimum <= number <= maximum:
-            errors[name] = message
-            continue
-        numbers[name] = number
+        number = Decimal(raw.replace(",", ".")) if RATE_NUMBER.fullmatch(raw) else None
+        if number is None or number > 100:
+            errors[name] = f"Enter a {label} rate between 0 and 100%, with up to two decimal places."
+        else:
+            numbers[name] = number
     return numbers, errors
 
 
@@ -222,6 +304,10 @@ def read_rate_plan(numbers: dict[str, Decimal], dates: dict[str, date], term: Te
 
     fixed_applies = maturity is not None and term.end >= maturity
     non_term_applies = not fixed_applies or term.end != maturity
+    if not fixed_applies:
+        errors.pop("fixed_rate", None)
+    if not non_term_applies:
+        errors.pop("non_term_rate", None)
     if fixed_applies and "fixed_rate" not in numbers:
         errors.setdefault("fixed_rate", "Enter the annual fixed-term rate.")
     if non_term_applies and "non_term_rate" not in numbers:
@@ -246,17 +332,38 @@ def read_rate_plan(numbers: dict[str, Decimal], dates: dict[str, date], term: Te
 
 
 def render(fields: dict[str, str], submitted: bool = False, *, template: Template = PAGE) -> bytes:
-    numbers, errors = read_numbers(fields)
+    code = fields.get("currency") or DEFAULT_CURRENCY.code
+    currency = CURRENCIES.get(code, DEFAULT_CURRENCY)
+    numbers, errors = read_numbers(fields, currency)
+    if code not in CURRENCIES:
+        errors["currency"] = "Choose a supported currency."
     dates = read_dates(fields, errors)
     term = read_term(dates, errors)
     plan = read_rate_plan(numbers, dates, term, errors) if term is not None else None
     method = fields["method"]
+    payout = fields.get("payout") or DEFAULTS["payout"]
     if method not in METHODS:
         errors["method"] = "Choose an interest method."
+    if payout not in PAYOUTS:
+        errors["payout"] = "Choose an interest payout schedule."
+        payout = DEFAULTS["payout"]
     data = {name: escape(value, quote=True) for name, value in fields.items()}
+    data["currency"] = currency.code
+    data["amount_inputmode"] = "decimal" if currency.places else "numeric"
+    data["amount_help"] = f"Enter an amount in {currency.code}, e.g. {currency.example}."
+    data["currency_options"] = "\n".join(
+        f'<option value="{option.code}" data-grouping="{option.grouping}" data-decimal="{option.decimal}" '
+        f'data-places="{option.places}" data-locale="{option.locale}" data-example="{option.example}"'
+        f'{" selected" if option == currency else ""}>{option.code} — {option.name}</option>'
+        for option in CURRENCIES.values()
+    )
+    data["payout_options"] = "\n".join(
+        f'<option value="{value}"{" selected" if value == payout else ""}>{label}</option>'
+        for value, label in PAYOUTS.items()
+    )
     for name in AMOUNT_FIELDS:
         if name in numbers and fields[name].strip():
-            data[name] = format_dong(numbers[name])
+            data[name] = currency.amount(numbers[name])
     for name in DEFAULTS:
         data[f"{name}_invalid"] = ' aria-invalid="true"' if name in errors else ""
         data[f"{name}_error"] = errors.get(name, "")
@@ -264,11 +371,12 @@ def render(fields: dict[str, str], submitted: bool = False, *, template: Templat
         data[f"{option}_checked"] = " checked" if method == option else ""
     data["status"] = ""
     if errors or term is None or plan is None:
-        data["status"] = '<p class="form-error" role="alert">Check the highlighted fields to calculate your savings.</p>'
+        focus = ' tabindex="-1" autofocus' if submitted else ""
+        data["status"] = f'<p class="form-error" role="alert"{focus}>Check the highlighted fields to calculate your savings.</p>'
         data["results"] = '<section class="card empty"><h2>Your savings</h2><p>Complete the form to see your balance and interest earned.</p></section>'
     else:
-        checkpoints = calculate(numbers["initial"], numbers["monthly"], term, plan, method)
-        data["results"] = render_results(checkpoints, term, plan, method, submitted)
+        checkpoints = calculate(numbers["initial"], numbers["monthly"], term, plan, method, currency, payout)
+        data["results"] = render_results(checkpoints, term, plan, method, submitted, currency, payout)
     return template.substitute(data).encode("utf-8")
 
 
@@ -276,8 +384,14 @@ def readable_date(day: date) -> str:
     return f"{day.day} {day:%b} {day.year}"
 
 
-def render_results(checkpoints: list[Checkpoint], term: Term, plan: RatePlan, method: str, submitted: bool) -> str:
+def render_results(checkpoints: list[Checkpoint], term: Term, plan: RatePlan, method: str, submitted: bool,
+                   currency: Currency, payout: str) -> str:
+    money = currency.money
     final = checkpoints[-1]
+    with localcontext() as context:
+        context.prec = 80
+        before_withdrawal = final.interest_paid - final.payment
+        at_withdrawal = final.balance - before_withdrawal
     last_index = len(checkpoints) - 1
     final_date = readable_date(final.day)
     points = []
@@ -285,39 +399,55 @@ def render_results(checkpoints: list[Checkpoint], term: Term, plan: RatePlan, me
     for point in checkpoints:
         label = readable_date(point.day)
         points.append({"days": (point.day - term.start).days, "label": label,
-                       "amounts": [str(point.balance), str(point.deposited), str(point.interest)]})
+                       "balance": str(point.balance), "deposited": str(point.deposited),
+                       "interest": str(point.interest),
+                       "amounts": [money(point.balance), money(point.deposited), money(point.interest),
+                                   money(point.interest_paid)]})
         rows.append(
             f'<tr><th scope="row"><time datetime="{point.day.isoformat()}">{label}</time></th>'
-            f'<td>{money(point.deposited)}</td><td>{money(point.interest)}</td><td>{money(point.balance)}</td></tr>'
+            f'<td>{money(point.deposited)}</td><td>{money(point.interest)}</td>'
+            f'<td>{money(point.payment)}</td><td>{money(point.balance)}</td></tr>'
         )
     focus = ' autofocus tabindex="-1"' if submitted else ""
     disabled = " disabled" if not last_index else ""
+    effective_method = METHODS[method] if payout == "end" else METHODS["simple"]
     return f'''
       <section class="balance" aria-labelledby="balance-title">
-        <h2 id="balance-title"{focus}>Balance on {final_date}</h2>
+        <h2 id="balance-title"{focus}>Total received by {final_date}</h2>
         <p class="total">{money(final.balance)}</p>
-        <p class="result-method">{METHODS[method]} <span aria-hidden="true">·</span> <span class="result-term">Term: {term.describe()}</span></p>
-        <p class="result-rate">{plan.description}</p>
+        <p class="result-method">{effective_method} <span aria-hidden="true">·</span> <span class="result-term">Term: {term.describe()}</span></p>
+        <p class="result-rate">{plan.description}<br>{PAYOUTS[payout]}</p>
         <dl class="breakdown">
           <div><dt><span class="dot deposit"></span>Total deposited</dt><dd>{money(final.deposited)}</dd></div>
           <div><dt><span class="dot interest"></span>Interest earned</dt><dd>{money(final.interest)}</dd></div>
+          <div><dt>Received before withdrawal</dt><dd>{money(before_withdrawal)}</dd></div>
+          <div><dt>Received at withdrawal</dt><dd>{money(at_withdrawal)}</dd></div>
         </dl>
       </section>
       <section class="card growth" aria-labelledby="growth-title">
         <h2 id="growth-title">Savings growth over time</h2>
-        <div class="growth-chart" hidden>
-          <div class="legend" aria-hidden="true">
-            <span><i class="line-key balance-key"></i>Balance</span>
+        <div class="growth-chart" data-currency="{currency.code}" hidden>
+          <fieldset class="chart-views">
+            <legend class="visually-hidden">Chart view</legend>
+            <label><input type="radio" name="chart-view" value="total" checked> Total value</label>
+            <label><input type="radio" name="chart-view" value="interest"> Interest only</label>
+          </fieldset>
+          <div class="legend" data-total-legend aria-hidden="true">
+            <span><i class="line-key balance-key"></i>Total value</span>
             <span><i class="line-key deposit-key"></i>Total deposited</span>
+          </div>
+          <div class="legend" data-interest-legend aria-hidden="true" hidden>
+            <span><i class="line-key interest-key"></i>Interest earned</span>
           </div>
           <p class="chart-scale" aria-hidden="true"></p>
           <canvas class="chart" aria-hidden="true"></canvas>
           <label class="chart-date" for="chart-date">Explore by date <span class="selected-date">{final_date}</span></label>
           <input id="chart-date" type="range" min="0" max="{last_index}" value="{last_index}" aria-valuetext="{final_date}"{disabled}>
           <dl class="chart-values" aria-live="polite">
-            <div><dt>Balance</dt><dd>{money(final.balance)}</dd></div>
+            <div><dt>Total value</dt><dd>{money(final.balance)}</dd></div>
             <div><dt>Total deposited</dt><dd>{money(final.deposited)}</dd></div>
             <div><dt>Interest earned</dt><dd>{money(final.interest)}</dd></div>
+            <div><dt>Interest paid out</dt><dd>{money(final.interest_paid)}</dd></div>
           </dl>
           <script type="application/json" class="growth-data">{json.dumps(points)}</script>
         </div>
@@ -325,7 +455,7 @@ def render_results(checkpoints: list[Checkpoint], term: Term, plan: RatePlan, me
           <summary>View savings breakdown</summary>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Savings breakdown by date">
             <table><thead><tr><th scope="col">Date</th><th scope="col">Deposited</th>
-            <th scope="col">Total interest</th><th scope="col">Balance</th></tr></thead>
+            <th scope="col">Total interest</th><th scope="col">Interest payment</th><th scope="col">Total value</th></tr></thead>
             <tbody>{"".join(rows)}</tbody></table>
           </div>
         </details>

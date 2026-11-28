@@ -1,86 +1,222 @@
-const wholeAmount = /^(?:\d+|\d{1,3}([,. \u00a0\u202f])\d{3}(?:\1\d{3})*)$/;
+const groupedAmount = /^\d{1,3}([,. ])\d{3}(?:\1\d{3})*$/;
+const smallNumbers = [
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+  "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+  "eighteen", "nineteen",
+];
+const tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+const scales = ["", "thousand", "million", "billion", "trillion", "quadrillion", "quintillion", "sextillion"];
 
-function groupDigits(digits) {
-  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+function currencyDetails(option) {
+  return { code: option.value, ...option.dataset, places: Number(option.dataset.places) };
 }
 
-function formatAmountField(field) {
+function amountParts(value, currency, { editing = false, looseGrouping = false } = {}) {
+  const text = value.trim().replace(/[\u00a0\u202f]/g, " ");
+  const [whole, fraction, ...extra] = currency.places ? text.split(currency.decimal) : [text];
+  if (extra.length || (fraction !== undefined &&
+      (!/^\d*$/.test(fraction) || fraction.length > currency.places || (!editing && !fraction)))) {
+    return null;
+  }
+  const grouping = groupedAmount.exec(whole)?.[1];
+  let digits = whole;
+  if (grouping && (!currency.places || grouping === currency.grouping || grouping === " ")) {
+    digits = whole.replaceAll(grouping, "");
+  } else if (looseGrouping) {
+    digits = whole.replaceAll(currency.grouping, "");
+  }
+  if (!digits && fraction !== undefined) digits = "0";
+  return /^\d+$/.test(digits) ? { digits, fraction } : null;
+}
+
+function formatAmount({ digits, fraction }, currency) {
+  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, currency.grouping);
+  return fraction === undefined ? grouped : grouped + currency.decimal + fraction;
+}
+
+function wordsBelowThousand(value) {
+  const hundreds = Math.floor(value / 100);
+  const remainder = value % 100;
+  const words = [];
+  if (hundreds) words.push(smallNumbers[hundreds] + " hundred");
+  if (remainder && remainder < 20) {
+    words.push(smallNumbers[remainder]);
+  } else if (remainder >= 20) {
+    const units = remainder % 10;
+    words.push(tens[Math.floor(remainder / 10)] + (units ? "-" + smallNumbers[units] : ""));
+  }
+  return words.join(" ");
+}
+
+function amountInWords({ digits, fraction }) {
+  const groups = digits.match(/\d{1,3}(?=(?:\d{3})*$)/g);
+  const words = [];
+  for (const [index, group] of groups.entries()) {
+    const value = Number(group);
+    if (!value) continue;
+    words.push(wordsBelowThousand(value));
+    const scale = scales[groups.length - index - 1];
+    if (scale) words.push(scale);
+  }
+  if (!words.length) words.push(smallNumbers[0]);
+  const decimals = (fraction ?? "").replace(/0+$/, "");
+  if (decimals) words.push("point", ...Array.from(decimals, digit => smallNumbers[Number(digit)]));
+  const result = words.join(" ");
+  return result[0].toUpperCase() + result.slice(1);
+}
+
+function formatAmountField(field, currency, parts) {
+  if (!parts) return;
   const raw = field.value;
   const caret = field.selectionStart ?? raw.length;
-  const digitsBeforeCaret = raw.slice(0, caret).replace(/\D/g, "").length;
-  const formatted = groupDigits(raw.replace(/\D/g, ""));
+  const isEditable = char => /\d/.test(char) || (currency.places && char === currency.decimal);
+  const beforeCaret = Array.from(raw.slice(0, caret)).filter(isEditable).length;
+  const formatted = formatAmount(parts, currency);
   if (formatted === raw) return;
 
   let position = 0;
-  let digits = 0;
-  while (digits < digitsBeforeCaret && position < formatted.length) {
-    if (formatted[position++] !== ".") digits++;
+  let characters = 0;
+  while (characters < beforeCaret && position < formatted.length) {
+    if (isEditable(formatted[position++])) characters++;
+  }
+  if (parts.fraction !== undefined && raw.startsWith(currency.decimal) && caret > 0) {
+    position = Math.min(position + 1, formatted.length);
   }
   field.value = formatted;
   field.setSelectionRange(position, position);
 }
 
-function mountAmountField(field, signal) {
+function mountAmountField(field, currencySelection, signal) {
   let wasValid = true;
   field.addEventListener("beforeinput", event => {
-    wasValid = field.value === "" || wholeAmount.test(field.value.trim());
     if (event.isComposing) return;
-
-    // When deleting beside a separator, remove the adjacent digit as well.
+    const currency = currencyDetails(currencySelection.selectedOptions[0]);
+    wasValid = field.value === "" || amountParts(field.value, currency, { editing: true }) !== null;
+    // Keep backspace and delete moving past automatically inserted grouping separators.
     const start = field.selectionStart;
     if (!event.cancelable || !wasValid || start !== field.selectionEnd) return;
     const backwards = event.inputType === "deleteContentBackward";
     const forwards = event.inputType === "deleteContentForward";
-    if (backwards && field.value[start - 1] === ".") {
+    if (backwards && field.value[start - 1] === currency.grouping) {
       event.preventDefault();
       field.setRangeText("", start - 2, start, "start");
-      formatAmountField(field);
-    } else if (forwards && field.value[start] === ".") {
+    } else if (forwards && field.value[start] === currency.grouping) {
       event.preventDefault();
       field.setRangeText("", start, start + 2, "start");
-      formatAmountField(field);
+    } else {
+      return;
     }
+    formatAmountField(field, currency, amountParts(field.value, currency, { editing: true, looseGrouping: true }));
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   }, { signal });
 
   field.addEventListener("input", event => {
     if (event.isComposing) return;
-    const value = field.value.trim();
+    const currency = currencyDetails(currencySelection.selectedOptions[0]);
     const typedDigits = event.inputType === "insertText" && /^\d+$/.test(event.data ?? "");
     const typedOrDeleted = typedDigits || event.inputType?.startsWith("delete");
-    if (!value || wholeAmount.test(value) || (wasValid && typedOrDeleted && /^[\d.]+$/.test(value))) {
-      formatAmountField(field);
-    }
+    const editing = event.inputType === "insertText" && event.data === currency.decimal;
+    const parts = amountParts(field.value, currency, { editing: editing || typedOrDeleted, looseGrouping: wasValid && typedOrDeleted });
+    formatAmountField(field, currency, parts);
   }, { signal });
 }
 
-function mountGrowthChart(container, signal) {
+function mountCurrency(root, selection, fields, resultCurrency, signal) {
+  const help = root.querySelector("#initial-help");
+  const note = root.querySelector("#currency-note");
+  const units = root.querySelectorAll("[data-currency-unit]");
+  const readouts = fields.map(field => root.querySelector("#" + field.id + "-words"));
+  let previous = currencyDetails(selection.selectedOptions[0]);
+
+  function updateWords(field, index) {
+    const parts = amountParts(field.value, previous);
+    readouts[index].textContent = parts ? amountInWords(parts) : "";
+  }
+
+  function updateNote(currency) {
+    const fractionalVnd = !currency.places && fields.some(field => {
+      if (amountParts(field.value, currency)) return false;
+      const fraction = amountParts(field.value, { ...currency, places: 2 })?.fraction ?? "";
+      return /[1-9]/.test(fraction);
+    });
+    if (fractionalVnd) {
+      note.textContent = "Enter whole amounts to calculate in VND.";
+    } else if (resultCurrency && resultCurrency !== currency.code) {
+      note.textContent = "Calculate savings to update the results in " + currency.code + ".";
+    } else {
+      note.textContent = "";
+    }
+  }
+
+  selection.addEventListener("change", () => {
+    const currency = currencyDetails(selection.selectedOptions[0]);
+    for (const field of fields) {
+      let parts = amountParts(field.value, previous, { editing: true });
+      if (!parts && !previous.places) {
+        parts = amountParts(field.value, { ...previous, places: 2 });
+      }
+      if (parts) {
+        if (!parts.fraction || (!currency.places && !/[1-9]/.test(parts.fraction))) parts.fraction = undefined;
+        field.value = formatAmount(parts, currency);
+      }
+      field.inputMode = currency.places ? "decimal" : "numeric";
+    }
+    for (const unit of units) unit.textContent = currency.code;
+    help.textContent = "Enter an amount in " + currency.code + ", e.g. " + currency.example + ".";
+    previous = currency;
+    fields.forEach(updateWords);
+    updateNote(currency);
+  }, { signal });
+  fields.forEach((field, index) => {
+    updateWords(field, index);
+    field.addEventListener("input", () => {
+      updateWords(field, index);
+      updateNote(previous);
+    }, { signal });
+  });
+  updateNote(previous);
+}
+
+function mountGrowthChart(container, currency, signal) {
   const canvas = container.querySelector("canvas");
   const context = canvas.getContext("2d");
   if (!context) return;
 
   const checkpoints = JSON.parse(container.querySelector(".growth-data").textContent);
-  const points = checkpoints.map(point => point.amounts.slice(0, 2).map(Number));
-  const last = points.length - 1;
+  const last = checkpoints.length - 1;
   const duration = checkpoints[last].days;
   const slider = container.querySelector("input[type=range]");
   const selectedDate = container.querySelector(".selected-date");
   const values = container.querySelectorAll("dd");
-  const targetStep = Math.max(1, points[last][0] / 4);
-  const magnitude = 10 ** Math.floor(Math.log10(targetStep));
-  const multiplier = [1, 2, 5, 10].find(value => value * magnitude >= targetStep);
-  const step = multiplier * magnitude;
-  const ticks = Math.max(1, Math.ceil(points[last][0] / step));
-  const max = ticks * step;
-  const unit = max >= 1e10 ? 10 ** (Math.floor(Math.log10(step) / 3) * 3) : 1;
-  const printed = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 0 });
-  container.querySelector(".chart-scale").textContent = unit === 1 ? "VND" : `Each axis unit equals ${printed.format(unit)} VND`;
+  const printed = new Intl.NumberFormat(currency.locale, { maximumFractionDigits: currency.places });
+  const scale = container.querySelector(".chart-scale");
+  const totalLegend = container.querySelector("[data-total-legend]");
+  const interestLegend = container.querySelector("[data-interest-legend]");
+
+  function makeView(series) {
+    const maximum = Number(checkpoints[last][series[0].key]);
+    const targetStep = Math.max(10 ** -currency.places, maximum / 4);
+    const magnitude = 10 ** Math.floor(Math.log10(targetStep));
+    const step = [1, 2, 5, 10].find(value => value * magnitude >= targetStep) * magnitude;
+    const ticks = Math.max(1, Math.ceil(maximum / step));
+    const max = ticks * step;
+    const unit = max >= 1e10 ? 10 ** (Math.floor(Math.log10(step) / 3) * 3) : 1;
+    const labels = Array.from({ length: ticks + 1 }, (_, index) => printed.format(index * step / unit));
+    return { series, step, max, unit, labels };
+  }
+
+  const views = {
+    total: makeView([
+      { key: "balance", color: "#204f90", dash: [] },
+      { key: "deposited", color: "#9b5b18", dash: [5, 5] },
+    ]),
+    interest: makeView([{ key: "interest", color: "#08766a", dash: [] }]),
+  };
+  let view = views.total;
 
   let selected = last;
   let left;
   let plotWidth;
-  const tickLabels = Array.from({ length: ticks + 1 }, (_, index) => printed.format(index * step / unit));
-  const balanceColor = "#204f90";
-  const depositColor = "#9b5b18";
 
   function draw() {
     const width = canvas.clientWidth;
@@ -91,18 +227,18 @@ function mountGrowthChart(container, signal) {
     canvas.height = Math.round(height * ratio);
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.font = '11px "Segoe UI", sans-serif';
-    left = Math.ceil(Math.max(...tickLabels.map(label => context.measureText(label).width))) + 12;
+    left = Math.ceil(Math.max(...view.labels.map(label => context.measureText(label).width))) + 12;
     plotWidth = Math.max(1, width - left - 22);
     const top = 10;
     const bottom = height - 24;
     const x = index => left + checkpoints[index].days * plotWidth / Math.max(1, duration);
-    const y = value => bottom - value / max * (bottom - top);
+    const y = value => bottom - value / view.max * (bottom - top);
 
     context.fillStyle = "#4a5d75";
     context.textBaseline = "middle";
     context.textAlign = "right";
-    for (const [index, label] of tickLabels.entries()) {
-      const lineY = y(step * index);
+    for (const [index, label] of view.labels.entries()) {
+      const lineY = y(view.step * index);
       context.fillText(label, left - 8, lineY);
       context.beginPath();
       context.strokeStyle = "#dce3ee";
@@ -134,20 +270,20 @@ function mountGrowthChart(container, signal) {
     context.lineTo(x(selected), bottom);
     context.stroke();
 
-    for (const [series, color] of [balanceColor, depositColor].entries()) {
+    for (const { key, color, dash } of view.series) {
       context.beginPath();
       context.lineWidth = 2.5;
       context.lineJoin = "round";
       context.strokeStyle = color;
-      context.setLineDash(series === 0 ? [] : [5, 5]);
-      context.moveTo(x(0), y(points[0][series]));
+      context.setLineDash(dash);
+      context.moveTo(x(0), y(Number(checkpoints[0][key])));
       for (let index = 1; index <= last; index++) {
-        context.lineTo(x(index), y(points[index][series]));
+        context.lineTo(x(index), y(Number(checkpoints[index][key])));
       }
       context.stroke();
       context.beginPath();
       context.fillStyle = color;
-      context.arc(x(selected), y(points[selected][series]), series === 0 ? 5 : 3.5, 0, 2 * Math.PI);
+      context.arc(x(selected), y(Number(checkpoints[selected][key])), dash.length ? 3.5 : 5, 0, 2 * Math.PI);
       context.fill();
     }
   }
@@ -160,11 +296,22 @@ function mountGrowthChart(container, signal) {
     selectedDate.textContent = point.label;
     slider.setAttribute("aria-valuetext", point.label);
     for (const [index, value] of point.amounts.entries()) {
-      values[index].textContent = `${groupDigits(value)} VND`;
+      values[index].textContent = value;
     }
     draw();
   }
 
+  function showView(name) {
+    view = views[name];
+    totalLegend.hidden = name !== "total";
+    interestLegend.hidden = name !== "interest";
+    scale.textContent = view.unit === 1 ? currency.code : "Each axis unit equals " + printed.format(view.unit) + " " + currency.code;
+    draw();
+  }
+
+  for (const radio of container.querySelectorAll('[name="chart-view"]')) {
+    radio.addEventListener("change", () => showView(radio.value), { signal });
+  }
   slider.addEventListener("input", () => selectDate(Number(slider.value)), { signal });
   canvas.addEventListener("pointerdown", event => {
     if (!plotWidth) return;
@@ -175,18 +322,71 @@ function mountGrowthChart(container, signal) {
   }, { signal });
 
   container.hidden = false;
-  draw();
+  showView("total");
   const resize = new ResizeObserver(draw);
   resize.observe(canvas);
   signal.addEventListener("abort", () => resize.disconnect(), { once: true });
 }
 
+function mountInterestOptions(root, signal) {
+  const deposit = root.querySelector("#deposit_date");
+  const withdrawal = root.querySelector("#withdrawal_date");
+  const maturity = root.querySelector("#maturity_date");
+  const preview = root.querySelector("#rate-preview");
+  const fixedField = root.querySelector("#fixed-rate-field");
+  const nonTermField = root.querySelector("#non-term-rate-field");
+  const payout = root.querySelector("#payout");
+  const method = root.querySelector("#interest-method");
+  const payoutHelp = root.querySelector("#payout-help");
+  const payoutCopy = {
+    end: "Interest stays in savings until withdrawal and can earn compound interest.",
+    monthly: "Interest is paid out monthly. Any remaining partial-month interest is paid at withdrawal.",
+    beginning: "Interest for the remaining term is paid upfront whenever a deposit is made.",
+  };
+
+  function updateRates() {
+    const valid = deposit.value && withdrawal.value && withdrawal.value >= deposit.value &&
+      (!maturity.value || maturity.value > deposit.value);
+    const fixedApplies = Boolean(maturity.value && withdrawal.value >= maturity.value);
+    const nonTermApplies = !fixedApplies || withdrawal.value !== maturity.value;
+    fixedField.hidden = Boolean(valid && !fixedApplies);
+    nonTermField.hidden = Boolean(valid && !nonTermApplies);
+    preview.hidden = !valid;
+    if (!maturity.value) {
+      preview.textContent = "The non-term rate applies throughout when the maturity date is blank.";
+    } else if (!fixedApplies) {
+      preview.textContent = "Early withdrawal uses the non-term rate throughout.";
+    } else if (!nonTermApplies) {
+      preview.textContent = "The fixed-term rate applies through the withdrawal date.";
+    } else {
+      preview.textContent = "The fixed-term rate applies until maturity. The non-term rate applies after that.";
+    }
+  }
+
+  function updatePayout() {
+    method.hidden = payout.value !== "end";
+    payoutHelp.textContent = payoutCopy[payout.value];
+  }
+
+  for (const field of [deposit, withdrawal, maturity]) field.addEventListener("input", updateRates, { signal });
+  payout.addEventListener("change", updatePayout, { signal });
+  updateRates();
+  updatePayout();
+}
+
 function mountSavings(root, onSubmit) {
   const controller = new AbortController();
   const { signal } = controller;
-  for (const field of root.querySelectorAll("#initial, #monthly")) mountAmountField(field, signal);
+  const selection = root.querySelector("#currency");
+  const fields = Array.from(root.querySelectorAll("#initial, #monthly"));
   const chart = root.querySelector(".growth-chart");
-  if (chart) mountGrowthChart(chart, signal);
+  for (const field of fields) mountAmountField(field, selection, signal);
+  mountCurrency(root, selection, fields, chart?.dataset.currency, signal);
+  mountInterestOptions(root, signal);
+  if (chart) {
+    const option = Array.from(selection.options).find(option => option.value === chart.dataset.currency);
+    mountGrowthChart(chart, currencyDetails(option), signal);
+  }
   if (onSubmit) {
     root.querySelector("form").addEventListener("submit", event => {
       event.preventDefault();

@@ -20,72 +20,104 @@
         <h2 id="inputs-title">Savings details</h2>
         <form method="post" action="/" autocomplete="off">
           $status
+          <fieldset class="form-section">
+            <legend>Deposits</legend>
+            <div class="field">
+              <label for="currency">Currency</label>
+              <div class="control">
+                <select id="currency" name="currency" aria-describedby="currency-note currency-error"$currency_invalid>
+                  $currency_options
+                </select>
+              </div>
+              <p class="help currency-note" id="currency-note" role="status"></p>
+              <p class="field-error" id="currency-error">$currency_error</p>
+            </div>
+            <div class="field">
+              <label for="initial">Starting deposit</label>
+              <div class="control">
+                <input id="initial" name="initial" inputmode="$amount_inputmode" maxlength="24" required value="$initial" aria-describedby="initial-words initial-help initial-error"$initial_invalid>
+                <span data-currency-unit aria-hidden="true">$currency</span>
+              </div>
+              <p class="help amount-words" id="initial-words"></p>
+              <p class="help" id="initial-help">$amount_help</p>
+              <p class="field-error" id="initial-error">$initial_error</p>
+            </div>
+            <div class="field">
+              <label for="monthly">Monthly deposit <span class="optional">(optional)</span></label>
+              <div class="control">
+                <input id="monthly" name="monthly" inputmode="$amount_inputmode" maxlength="24" value="$monthly" aria-describedby="monthly-words initial-help monthly-error"$monthly_invalid>
+                <span data-currency-unit aria-hidden="true">$currency</span>
+              </div>
+              <p class="help amount-words" id="monthly-words"></p>
+              <p class="field-error" id="monthly-error">$monthly_error</p>
+            </div>
+          </fieldset>
+          <fieldset class="form-section">
+            <legend>Savings period</legend>
+            <div class="field-pair">
+              <div class="field">
+                <label for="deposit_date">Deposit date</label>
+                <div class="control">
+                  <input id="deposit_date" name="deposit_date" type="date" max="9999-12-31" required value="$deposit_date" aria-describedby="deposit_date-error"$deposit_date_invalid>
+                </div>
+                <p class="field-error" id="deposit_date-error">$deposit_date_error</p>
+              </div>
+              <div class="field">
+                <label for="withdrawal_date">Withdrawal date</label>
+                <div class="control">
+                  <input id="withdrawal_date" name="withdrawal_date" type="date" max="9999-12-31" required value="$withdrawal_date" aria-describedby="withdrawal_date-error"$withdrawal_date_invalid>
+                </div>
+                <p class="field-error" id="withdrawal_date-error">$withdrawal_date_error</p>
+              </div>
+            </div>
+            <div class="field">
+              <label for="maturity_date">Maturity date <span class="optional">(optional)</span></label>
+              <div class="control">
+                <input id="maturity_date" name="maturity_date" type="date" max="9999-12-31" value="$maturity_date" aria-describedby="maturity-help maturity_date-error"$maturity_date_invalid>
+              </div>
+              <p class="help" id="maturity-help">Enter the agreed maturity date to use the fixed-term rate. A blank maturity date uses the non-term rate.</p>
+              <p class="field-error" id="maturity_date-error">$maturity_date_error</p>
+            </div>
+          </fieldset>
+          <fieldset class="form-section">
+            <legend>Interest and payout</legend>
+            <p class="rate-preview" id="rate-preview" role="status" hidden></p>
+            <div class="field-pair">
+              <div class="field" id="fixed-rate-field">
+                <label for="fixed_rate">Annual fixed-term rate</label>
+                <div class="control">
+                  <input id="fixed_rate" name="fixed_rate" inputmode="decimal" maxlength="12" value="$fixed_rate" aria-describedby="fixed_rate-error"$fixed_rate_invalid>
+                  <span aria-hidden="true">%</span>
+                </div>
+                <p class="field-error" id="fixed_rate-error">$fixed_rate_error</p>
+              </div>
+              <div class="field" id="non-term-rate-field">
+                <label for="non_term_rate">Annual non-term rate</label>
+                <div class="control">
+                  <input id="non_term_rate" name="non_term_rate" inputmode="decimal" maxlength="12" value="$non_term_rate" aria-describedby="non_term_rate-error"$non_term_rate_invalid>
+                  <span aria-hidden="true">%</span>
+                </div>
+                <p class="field-error" id="non_term_rate-error">$non_term_rate_error</p>
+              </div>
+            </div>
+            <fieldset id="interest-method" aria-describedby="method-error"$method_invalid>
+              <legend>Interest method</legend>
+              <div class="method-options">
+                <label><input type="radio" name="method" value="simple" required$simple_checked><span>Simple interest</span></label>
+                <label><input type="radio" name="method" value="compound"$compound_checked><span>Compound interest</span></label>
+              </div>
+              <p class="field-error" id="method-error">$method_error</p>
+          </fieldset>
           <div class="field">
-            <label for="initial">Starting deposit</label>
+            <label for="payout">Interest payout</label>
             <div class="control">
-              <input id="initial" name="initial" inputmode="numeric" maxlength="24" required value="$initial" aria-describedby="initial-help initial-error"$initial_invalid>
-              <span aria-hidden="true">VND</span>
+              <select id="payout" name="payout" aria-describedby="payout-help payout-error"$payout_invalid>
+                $payout_options
+              </select>
             </div>
-            <p class="help" id="initial-help">Enter a whole amount in VND, e.g. 100.000.000.</p>
-            <p class="field-error" id="initial-error">$initial_error</p>
+            <p class="help" id="payout-help">Interest left in savings can compound. Upfront interest is paid when each deposit is made.</p>
+            <p class="field-error" id="payout-error">$payout_error</p>
           </div>
-          <div class="field">
-            <label for="monthly">Monthly deposit <span class="optional">(optional)</span></label>
-            <div class="control">
-              <input id="monthly" name="monthly" inputmode="numeric" maxlength="24" value="$monthly" aria-describedby="initial-help monthly-error"$monthly_invalid>
-              <span aria-hidden="true">VND</span>
-            </div>
-            <p class="field-error" id="monthly-error">$monthly_error</p>
-          </div>
-          <div class="field-pair">
-            <div class="field">
-              <label for="deposit_date">Deposit date</label>
-              <div class="control">
-                <input id="deposit_date" name="deposit_date" type="date" max="9999-12-31" required value="$deposit_date" aria-describedby="deposit_date-error"$deposit_date_invalid>
-              </div>
-              <p class="field-error" id="deposit_date-error">$deposit_date_error</p>
-            </div>
-            <div class="field">
-              <label for="withdrawal_date">Withdrawal date</label>
-              <div class="control">
-                <input id="withdrawal_date" name="withdrawal_date" type="date" max="9999-12-31" required value="$withdrawal_date" aria-describedby="withdrawal_date-error"$withdrawal_date_invalid>
-              </div>
-              <p class="field-error" id="withdrawal_date-error">$withdrawal_date_error</p>
-            </div>
-          </div>
-          <div class="field">
-            <label for="maturity_date">Maturity date <span class="optional">(optional)</span></label>
-            <div class="control">
-              <input id="maturity_date" name="maturity_date" type="date" max="9999-12-31" value="$maturity_date" aria-describedby="maturity-help maturity_date-error"$maturity_date_invalid>
-            </div>
-            <p class="help" id="maturity-help">Enter the agreed maturity date for a fixed-term deposit. Leave it blank for non-term savings.</p>
-            <p class="field-error" id="maturity_date-error">$maturity_date_error</p>
-          </div>
-          <div class="field-pair">
-            <div class="field">
-              <label for="fixed_rate">Annual fixed-term rate</label>
-              <div class="control">
-                <input id="fixed_rate" name="fixed_rate" inputmode="decimal" maxlength="12" value="$fixed_rate" aria-describedby="fixed_rate-error"$fixed_rate_invalid>
-                <span aria-hidden="true">%</span>
-              </div>
-              <p class="field-error" id="fixed_rate-error">$fixed_rate_error</p>
-            </div>
-            <div class="field">
-              <label for="non_term_rate">Annual non-term rate</label>
-              <div class="control">
-                <input id="non_term_rate" name="non_term_rate" inputmode="decimal" maxlength="12" value="$non_term_rate" aria-describedby="non_term_rate-error"$non_term_rate_invalid>
-                <span aria-hidden="true">%</span>
-              </div>
-              <p class="field-error" id="non_term_rate-error">$non_term_rate_error</p>
-            </div>
-          </div>
-          <fieldset aria-describedby="method-error"$method_invalid>
-            <legend>Interest method</legend>
-            <div class="method-options">
-              <label><input type="radio" name="method" value="simple" required$simple_checked><span>Simple interest</span></label>
-              <label><input type="radio" name="method" value="compound"$compound_checked><span>Compound interest</span></label>
-            </div>
-            <p class="field-error" id="method-error">$method_error</p>
           </fieldset>
           <button type="submit">Calculate savings <span aria-hidden="true">→</span></button>
         </form>

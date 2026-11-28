@@ -20,11 +20,11 @@ On a hosting service that runs `python app.py` directly, the app listens on the 
 
 ## Calculate savings
 
-Enter the starting deposit in Vietnamese đồng (VND), the deposit and withdrawal dates, and the applicable annual rates. The calculator derives the elapsed term in calendar years, months, and days, up to 50 years. Monthly deposits are optional. The starting deposit can be up to 1.000.000.000.000 VND, and monthly deposits can be up to 10.000.000.000 VND.
+Choose VND, DKK, EUR, or USD, then enter the starting deposit, the deposit and withdrawal dates, and the applicable annual rates. The calculator derives the elapsed term in calendar years, months, and days, up to 50 years. Monthly deposits are optional.
 
-Enter whole amounts such as `100.000.000` or `100000000`. The amount fields insert dots as you type. The calculator displays VND amounts with no decimal places.
+Changing currency preserves the numeric amount and applies the chosen currency's formatting. Use whole amounts for VND, such as `100.000.000`, and up to two decimal places for DKK, EUR, and USD, such as `1.234,56` in DKK or EUR and `1,234.56` in USD. If you switch to VND with a fractional amount, edit it to a whole amount before calculating.
 
-Use the chart or date slider to inspect the balance, total deposited, and interest earned. The chart shows monthly points for terms under one year and annual points for longer terms. It also marks the starting deposit, the withdrawal, and any maturity date where the rate changes.
+Use the chart or date slider to inspect the total value, deposits, interest earned, and interest paid out. Total value includes interest received before withdrawal. The chart also marks payment dates, the withdrawal date, and any maturity date where the rate changes.
 
 ### Annual rates
 
@@ -36,6 +36,8 @@ Use the chart or date slider to inspect the balance, total deposited, and intere
 ### Interest and deposit timing
 
 - **Simple interest** accrues on the total deposited at the start of each month.
-- **Compound interest** accrues on the opening balance each month, including previously earned interest.
+- **Compound interest** accrues on the opening balance, including interest kept in savings.
 
-Both methods divide the applicable annual rate by 12. A partial month or a mid-month rate change is prorated using the actual days between the scheduled monthly anniversaries. Each anniversary falls on the starting deposit's day of the month, or the month's last day if it has fewer days. Optional deposits are added after interest at each anniversary, including any anniversary that falls on the withdrawal date. The calculation excludes tax and fees. Displayed amounts are rounded to the nearest đồng.
+Choose whether to receive interest monthly, at the end of the term, or at the beginning of the term. Monthly payments include a final prorated payment at withdrawal. End-of-term interest stays in savings until withdrawal. The upfront estimate pays interest for each deposit's remaining term on the day that deposit is made.
+
+Both methods divide the applicable annual rate by 12. A partial month or a mid-month rate change is prorated using the actual days between the scheduled monthly anniversaries. Each anniversary falls on the starting deposit's day of the month, or the month's last day if it has fewer days. Optional deposits are added after interest at each anniversary, including any anniversary that falls on the withdrawal date. The calculation excludes tax and fees. Interest payments are rounded to the selected currency's smallest unit.
