@@ -1,21 +1,36 @@
 """Local savings calculator, using only the Python standard library."""
 
+from calendar import monthrange
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP, localcontext
+import errno
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
 from pathlib import Path
-from string import Template
-from urllib.parse import parse_qs
 import re
+import socket
+from string import Template
+import sys
+from typing import Optional
+from urllib.parse import parse_qs
 
 
 ROOT = Path(__file__).resolve().parent
 PAGE = Template((ROOT / "index.html").read_text(encoding="utf-8"))
+FRAGMENT = Template(PAGE.template.partition("<body>")[2].partition("</body>")[0])
 STYLES = (ROOT / "style.css").read_bytes()
+SCRIPTS = (ROOT / "app.js").read_bytes()
 DONG = Decimal("1")
-DEFAULTS = {"initial": "100.000.000", "monthly": "5.000.000", "rate": "3.5", "years": "10", "method": "compound"}
+DEFAULTS = {
+    "initial": "100.000.000", "monthly": "5.000.000", "fixed_rate": "3.5", "non_term_rate": "0.5",
+    "deposit_date": "", "withdrawal_date": "", "maturity_date": "", "method": "compound",
+}
 AMOUNT_FIELDS = ("initial", "monthly")
+DATE_FIELDS = ("deposit_date", "withdrawal_date", "maturity_date")
+ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 WHOLE_NUMBER = re.compile(r"[0-9]+")
 RATE_NUMBER = re.compile(r"[0-9]+(?:[,.][0-9]{1,2})?")
 GROUPED_AMOUNT = re.compile(r"[0-9]{1,3}([,. ])[0-9]{3}(?:\1[0-9]{3})*")
@@ -23,14 +38,68 @@ METHODS = {"simple": "Simple interest", "compound": "Compound interest"}
 LIMITS = {
     "initial": (Decimal("0"), Decimal("1000000000000"), "Enter a whole amount between 0 and 1.000.000.000.000 VND."),
     "monthly": (Decimal("0"), Decimal("10000000000"), "Enter a whole amount between 0 and 10.000.000.000 VND."),
-    "rate": (Decimal("0"), Decimal("100"), "Enter a rate between 0 and 100% with up to two decimal places."),
-    "years": (Decimal("1"), Decimal("50"), "Enter a whole number of years between 1 and 50."),
+    "fixed_rate": (Decimal("0"), Decimal("100"), "Enter a fixed-term rate between 0 and 100%, with up to two decimal places."),
+    "non_term_rate": (Decimal("0"), Decimal("100"), "Enter a non-term rate between 0 and 100%, with up to two decimal places."),
 }
 
 
+def add_months(start: date, months: int) -> date:
+    year, offset = divmod(start.year * 12 + start.month - 1 + months, 12)
+    month = offset + 1
+    return date(year, month, min(start.day, monthrange(year, month)[1]))
+
+
+def default_fields() -> dict[str, str]:
+    today = datetime.now(timezone(timedelta(hours=7))).date()
+    next_year = add_months(today, 12).isoformat()
+    return dict(DEFAULTS, deposit_date=today.isoformat(), withdrawal_date=next_year, maturity_date=next_year)
+
+
 @dataclass(frozen=True)
-class Year:
-    number: int
+class Term:
+    start: date
+    end: date
+    months: int
+    days: int
+
+    @classmethod
+    def between(cls, start: date, end: date) -> "Term":
+        months = (end.year - start.year) * 12 + end.month - start.month
+        if add_months(start, months) > end:
+            months -= 1
+        days = (end - add_months(start, months)).days
+        return cls(start, end, months, days)
+
+    def describe(self) -> str:
+        years, months = divmod(self.months, 12)
+        parts = [
+            f"{amount} {unit}{'s' if amount != 1 else ''}"
+            for amount, unit in ((years, "year"), (months, "month"), (self.days, "day")) if amount
+        ]
+        if len(parts) < 2:
+            return parts[0] if parts else "0 days"
+        return f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+@dataclass(frozen=True)
+class RatePlan:
+    annual_rate: Decimal
+    description: str
+    change_date: Optional[date] = None
+    next_rate: Decimal = Decimal(0)
+
+    def period_rate(self, start: date, end: date, month_days: int) -> Decimal:
+        days = (end - start).days
+        if self.change_date is None:
+            return self.annual_rate * days / (1200 * month_days)
+        first_days = max(0, (min(end, self.change_date) - start).days)
+        weighted_rate = self.annual_rate * first_days + self.next_rate * (days - first_days)
+        return weighted_rate / (1200 * month_days)
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    day: date
     deposited: Decimal
     balance: Decimal
 
@@ -41,24 +110,42 @@ class Year:
             return self.balance - self.deposited
 
 
-def calculate(initial: Decimal, monthly: Decimal, rate: Decimal, years: int, method: str) -> list[Year]:
-    """Accrue interest on the opening balance or principal, then deposit."""
+def calculate(initial: Decimal, monthly: Decimal, term: Term, plan: RatePlan, method: str) -> list[Checkpoint]:
+    """Accrue monthly interest and prorate the final incomplete month."""
     if method not in METHODS:
         raise ValueError("Unknown interest method")
     with localcontext() as context:
         context.prec = 80
-        monthly_rate = rate / 1200
         compounds = method == "compound"
         balance = initial
         deposited = initial
-        annual = []
-        for year in range(1, years + 1):
-            for _ in range(12):
-                interest_base = balance if compounds else deposited
-                balance += interest_base * monthly_rate + monthly
+        checkpoints = [Checkpoint(term.start, initial, initial)]
+        interval = 1 if term.months < 12 else 12
+        previous = term.start
+        for month in range(1, term.months + bool(term.days) + 1):
+            full_month = month <= term.months
+            if full_month:
+                day = add_months(term.start, month)
+                month_days = (day - previous).days
+            else:
+                day = term.end
+                next_month = previous.month % 12 + 1
+                next_year = previous.year + (next_month == 1)
+                next_day = min(term.start.day, monthrange(next_year, next_month)[1])
+                month_days = monthrange(previous.year, previous.month)[1] - previous.day + next_day
+
+            interest_base = balance if compounds else deposited
+            if plan.change_date is not None and previous < plan.change_date < day:
+                at_maturity = balance + interest_base * plan.period_rate(previous, plan.change_date, month_days)
+                checkpoints.append(Checkpoint(plan.change_date, deposited, at_maturity.quantize(DONG, rounding=ROUND_HALF_UP)))
+            balance += interest_base * plan.period_rate(previous, day, month_days)
+            if full_month:
+                balance += monthly
                 deposited += monthly
-            annual.append(Year(year, deposited, balance.quantize(DONG, rounding=ROUND_HALF_UP)))
-        return annual
+            if day in (term.end, plan.change_date) or month % interval == 0:
+                checkpoints.append(Checkpoint(day, deposited, balance.quantize(DONG, rounding=ROUND_HALF_UP)))
+            previous = day
+        return checkpoints
 
 
 def format_dong(value: Decimal) -> str:
@@ -81,7 +168,9 @@ def read_numbers(fields: dict[str, str]) -> tuple[dict[str, Decimal], dict[str, 
             grouped = GROUPED_AMOUNT.fullmatch(raw)
             if grouped:
                 raw = raw.replace(grouped[1], "")
-        pattern = RATE_NUMBER if name == "rate" else WHOLE_NUMBER
+        elif not raw:
+            continue
+        pattern = WHOLE_NUMBER if name in AMOUNT_FIELDS else RATE_NUMBER
         if not pattern.fullmatch(raw):
             errors[name] = message
             continue
@@ -93,8 +182,74 @@ def read_numbers(fields: dict[str, str]) -> tuple[dict[str, Decimal], dict[str, 
     return numbers, errors
 
 
-def render(fields: dict[str, str], submitted: bool = False) -> bytes:
+def read_dates(fields: dict[str, str], errors: dict[str, str]) -> dict[str, date]:
+    dates = {}
+    for name in DATE_FIELDS:
+        raw = fields[name]
+        if name == "maturity_date" and not raw:
+            continue
+        try:
+            if not ISO_DATE.fullmatch(raw):
+                raise ValueError
+            dates[name] = date.fromisoformat(raw)
+        except ValueError:
+            errors[name] = f"Enter a valid {name.replace('_', ' ')}."
+    return dates
+
+
+def read_term(dates: dict[str, date], errors: dict[str, str]) -> Optional[Term]:
+    start = dates.get("deposit_date")
+    end = dates.get("withdrawal_date")
+    if start is None or end is None:
+        return None
+    if end < start:
+        errors["withdrawal_date"] = "Choose a withdrawal date on or after the deposit date."
+        return None
+    term = Term.between(start, end)
+    if (term.months, term.days) > (600, 0):
+        errors["withdrawal_date"] = "Choose a withdrawal date within 50 years of the deposit date."
+        return None
+    return term
+
+
+def read_rate_plan(numbers: dict[str, Decimal], dates: dict[str, date], term: Term,
+                   errors: dict[str, str]) -> Optional[RatePlan]:
+    maturity = dates.get("maturity_date")
+    if maturity is not None and maturity <= term.start:
+        errors["maturity_date"] = "Choose a maturity date after the deposit date."
+    if "maturity_date" in errors:
+        return None
+
+    fixed_applies = maturity is not None and term.end >= maturity
+    non_term_applies = not fixed_applies or term.end != maturity
+    if fixed_applies and "fixed_rate" not in numbers:
+        errors.setdefault("fixed_rate", "Enter the annual fixed-term rate.")
+    if non_term_applies and "non_term_rate" not in numbers:
+        errors.setdefault("non_term_rate", "Enter the annual non-term rate.")
+    if errors:
+        return None
+
+    if maturity is None or term.end < maturity:
+        rate = numbers["non_term_rate"]
+        description = f"Non-term rate {rate.normalize():f}%"
+        if maturity is not None:
+            description += " for early withdrawal"
+        return RatePlan(rate, description)
+
+    rate = numbers["fixed_rate"]
+    description = f"Fixed-term rate {rate.normalize():f}%"
+    if not non_term_applies:
+        return RatePlan(rate, description)
+    next_rate = numbers["non_term_rate"]
+    description += f" until {readable_date(maturity)}, then non-term rate {next_rate.normalize():f}%"
+    return RatePlan(rate, description, maturity, next_rate)
+
+
+def render(fields: dict[str, str], submitted: bool = False, *, template: Template = PAGE) -> bytes:
     numbers, errors = read_numbers(fields)
+    dates = read_dates(fields, errors)
+    term = read_term(dates, errors)
+    plan = read_rate_plan(numbers, dates, term, errors) if term is not None else None
     method = fields["method"]
     if method not in METHODS:
         errors["method"] = "Choose an interest method."
@@ -108,59 +263,68 @@ def render(fields: dict[str, str], submitted: bool = False) -> bytes:
     for option in METHODS:
         data[f"{option}_checked"] = " checked" if method == option else ""
     data["status"] = ""
-    if errors:
+    if errors or term is None or plan is None:
         data["status"] = '<p class="form-error" role="alert">Check the highlighted fields to calculate your savings.</p>'
         data["results"] = '<section class="card empty"><h2>Your savings</h2><p>Complete the form to see your balance and interest earned.</p></section>'
     else:
-        data["results"] = render_results(calculate(
-            numbers["initial"], numbers["monthly"], numbers["rate"], int(numbers["years"]), method
-        ), method, submitted)
-    return PAGE.substitute(data).encode("utf-8")
+        checkpoints = calculate(numbers["initial"], numbers["monthly"], term, plan, method)
+        data["results"] = render_results(checkpoints, term, plan, method, submitted)
+    return template.substitute(data).encode("utf-8")
 
 
-def render_results(annual: list[Year], method: str, submitted: bool) -> str:
-    final = annual[-1]
-    scale = final.balance or Decimal(1)
-    bars = []
+def readable_date(day: date) -> str:
+    return f"{day.day} {day:%b} {day.year}"
+
+
+def render_results(checkpoints: list[Checkpoint], term: Term, plan: RatePlan, method: str, submitted: bool) -> str:
+    final = checkpoints[-1]
+    last_index = len(checkpoints) - 1
+    final_date = readable_date(final.day)
+    points = []
     rows = []
-    for year in annual:
-        deposit_height = year.deposited / scale * 100
-        interest_height = year.interest / scale * 100
-        title = f"Year {year.number} · {money(year.balance)}"
-        bars.append(
-            f'<div class="bar-slot" title="{title}">'
-            f'<div class="bar-interest" style="height:{interest_height:.6f}%"></div>'
-            f'<div class="bar-deposit" style="height:{deposit_height:.6f}%"></div></div>'
-        )
+    for point in checkpoints:
+        label = readable_date(point.day)
+        points.append({"days": (point.day - term.start).days, "label": label,
+                       "amounts": [str(point.balance), str(point.deposited), str(point.interest)]})
         rows.append(
-            f'<tr><th scope="row">{year.number}</th><td>{money(year.deposited)}</td>'
-            f'<td>{money(year.interest)}</td><td>{money(year.balance)}</td></tr>'
+            f'<tr><th scope="row"><time datetime="{point.day.isoformat()}">{label}</time></th>'
+            f'<td>{money(point.deposited)}</td><td>{money(point.interest)}</td><td>{money(point.balance)}</td></tr>'
         )
-    period = "1 year" if final.number == 1 else f"{final.number} years"
     focus = ' autofocus tabindex="-1"' if submitted else ""
-    start_axis = "Year 1" if final.number > 1 else ""
+    disabled = " disabled" if not last_index else ""
     return f'''
       <section class="balance" aria-labelledby="balance-title">
-        <h2 id="balance-title"{focus}>Balance after {period}</h2>
+        <h2 id="balance-title"{focus}>Balance on {final_date}</h2>
         <p class="total">{money(final.balance)}</p>
-        <p class="result-method">{METHODS[method]}</p>
+        <p class="result-method">{METHODS[method]} <span aria-hidden="true">·</span> <span class="result-term">Term: {term.describe()}</span></p>
+        <p class="result-rate">{plan.description}</p>
         <dl class="breakdown">
           <div><dt><span class="dot deposit"></span>Total deposited</dt><dd>{money(final.deposited)}</dd></div>
           <div><dt><span class="dot interest"></span>Interest earned</dt><dd>{money(final.interest)}</dd></div>
         </dl>
       </section>
       <section class="card growth" aria-labelledby="growth-title">
-        <h2 id="growth-title">Savings growth by year</h2>
-        <div class="legend" aria-hidden="true">
-          <span><i class="dot deposit"></i>Deposits</span>
-          <span><i class="dot interest"></i>Interest</span>
+        <h2 id="growth-title">Savings growth over time</h2>
+        <div class="growth-chart" hidden>
+          <div class="legend" aria-hidden="true">
+            <span><i class="line-key balance-key"></i>Balance</span>
+            <span><i class="line-key deposit-key"></i>Total deposited</span>
+          </div>
+          <p class="chart-scale" aria-hidden="true"></p>
+          <canvas class="chart" aria-hidden="true"></canvas>
+          <label class="chart-date" for="chart-date">Explore by date <span class="selected-date">{final_date}</span></label>
+          <input id="chart-date" type="range" min="0" max="{last_index}" value="{last_index}" aria-valuetext="{final_date}"{disabled}>
+          <dl class="chart-values" aria-live="polite">
+            <div><dt>Balance</dt><dd>{money(final.balance)}</dd></div>
+            <div><dt>Total deposited</dt><dd>{money(final.deposited)}</dd></div>
+            <div><dt>Interest earned</dt><dd>{money(final.interest)}</dd></div>
+          </dl>
+          <script type="application/json" class="growth-data">{json.dumps(points)}</script>
         </div>
-        <div class="chart" aria-hidden="true">{"".join(bars)}</div>
-        <div class="axis" aria-hidden="true"><span>{start_axis}</span><span>Year {final.number}</span></div>
         <details>
-          <summary>View yearly breakdown</summary>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Yearly savings breakdown">
-            <table><thead><tr><th scope="col">Year</th><th scope="col">Deposited</th>
+          <summary>View savings breakdown</summary>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Savings breakdown by date">
+            <table><thead><tr><th scope="col">Date</th><th scope="col">Deposited</th>
             <th scope="col">Total interest</th><th scope="col">Balance</th></tr></thead>
             <tbody>{"".join(rows)}</tbody></table>
           </div>
@@ -184,9 +348,11 @@ class SavingsHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/":
-            self.reply(200, "text/html; charset=utf-8", render(DEFAULTS))
+            self.reply(200, "text/html; charset=utf-8", render(default_fields()))
         elif self.path == "/style.css":
             self.reply(200, "text/css; charset=utf-8", STYLES)
+        elif self.path == "/app.js":
+            self.reply(200, "text/javascript; charset=utf-8", SCRIPTS)
         else:
             self.send_error(404)
 
@@ -206,7 +372,7 @@ class SavingsHandler(BaseHTTPRequestHandler):
             self.send_error(415)
             return
         try:
-            form = parse_qs(self.rfile.read(length).decode("ascii"), keep_blank_values=True, max_num_fields=8)
+            form = parse_qs(self.rfile.read(length).decode("ascii"), keep_blank_values=True, max_num_fields=len(DEFAULTS))
         except ValueError:
             self.send_error(400)
             return
@@ -214,15 +380,74 @@ class SavingsHandler(BaseHTTPRequestHandler):
         self.reply(200, "text/html; charset=utf-8", render(fields, submitted=True))
 
 
-if __name__ == "__main__":
+class SavingsServer(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self) -> None:
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def run_http() -> None:
     import argparse
 
-    parser = argparse.ArgumentParser(description="Start the local bank savings calculator.")
-    parser.add_argument("--port", type=int, default=8000)
+    parser = argparse.ArgumentParser(description="Start the bank savings calculator.")
+    parser.add_argument("--host", help="Address to listen on. Defaults to localhost for local use.")
+    parser.add_argument("--port", type=int, default=os.environ.get("PORT"), help="Port to listen on. Defaults to PORT or 8000.")
     args = parser.parse_args()
-    with ThreadingHTTPServer(("127.0.0.1", args.port), SavingsHandler) as server:
-        print(f"Open http://127.0.0.1:{server.server_port} in a browser. Press Ctrl+C to stop.", flush=True)
+    host = args.host or ("0.0.0.0" if "PORT" in os.environ else "127.0.0.1")
+    port = 8000 if args.port is None else args.port
+    if not 0 <= port <= 65535:
+        parser.error("port must be between 0 and 65535")
+    try:
+        server = SavingsServer((host, port), SavingsHandler)
+    except OSError as error:
+        busy = error.errno == errno.EADDRINUSE or getattr(error, "winerror", None) in (10013, 10048)
+        if not (busy and args.port is None and host == "127.0.0.1"):
+            parser.exit(1, f"Cannot listen on {host}:{port}: {error}\n")
+        print(f"Port {port} is unavailable. Using a free local port.", file=sys.stderr)
+        try:
+            server = SavingsServer((host, 0), SavingsHandler)
+        except OSError as fallback_error:
+            parser.exit(1, f"Cannot open a local server: {fallback_error}\n")
+    with server:
+        print(f"Open http://{host}:{server.server_port} in a browser. Press Ctrl+C to stop.", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+
+
+def run_streamlit(streamlit) -> None:
+    streamlit.set_page_config(page_title="Bank Savings Calculator", layout="wide")
+    saved = getattr(streamlit.session_state.get("savings_calculator"), "fields", None)
+    defaults = default_fields()
+    submitted = isinstance(saved, dict)
+    fields = defaults if not submitted else {
+        name: str(saved.get(name, value))[:80] for name, value in defaults.items()
+    }
+    component = streamlit.components.v2.component(
+        "savings_calculator",
+        html='<div class="savings-host"></div>',
+        css=STYLES.decode("utf-8"),
+        js=SCRIPTS.decode("utf-8") + '''
+export default function ({parentElement, data, setStateValue}) {
+  const host = parentElement.querySelector('.savings-host');
+  host.innerHTML = data;
+  return mountSavings(host, fields => setStateValue('fields', fields));
+}
+''',
+    )
+    component(
+        key="savings_calculator",
+        data=render(fields, submitted=submitted, template=FRAGMENT).decode("utf-8"),
+    )
+
+
+if __name__ == "__main__":
+    streamlit = sys.modules.get("streamlit")
+    if streamlit is not None and streamlit.runtime.exists():
+        run_streamlit(streamlit)
+    else:
+        run_http()
