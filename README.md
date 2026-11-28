@@ -16,9 +16,9 @@ If port 8000 is already in use, run `python app.py --port 8017` and open [the ca
 
 ## Calculate savings
 
-Enter a starting deposit in Vietnamese đồng (VND), an annual nominal interest rate, and a term of 1–50 whole years. A monthly deposit is optional. The starting deposit can be up to 1,000,000,000,000 VND, and monthly deposits can be up to 10,000,000,000 VND.
+Enter a starting deposit in Vietnamese đồng (VND), an annual nominal interest rate, and a term of 1–50 whole years. A monthly deposit is optional. The starting deposit can be up to 1.000.000.000.000 VND, and monthly deposits can be up to 10.000.000.000 VND.
 
-Enter whole amounts such as `100000000`, `100,000,000`, `100.000.000`, or `100 000 000`.
+Enter whole amounts such as `100.000.000` or `100000000`. The calculator displays VND amounts with dots between groups of three digits and no decimal places.
 
 - **Simple interest** accrues on the total deposited at the start of each month.
 - **Compound interest** accrues on the opening balance each month, including previously earned interest.

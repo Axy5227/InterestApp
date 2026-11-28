@@ -14,14 +14,15 @@ ROOT = Path(__file__).resolve().parent
 PAGE = Template((ROOT / "index.html").read_text(encoding="utf-8"))
 STYLES = (ROOT / "style.css").read_bytes()
 DONG = Decimal("1")
-DEFAULTS = {"initial": "100,000,000", "monthly": "5,000,000", "rate": "3.5", "years": "10", "method": "compound"}
+DEFAULTS = {"initial": "100.000.000", "monthly": "5.000.000", "rate": "3.5", "years": "10", "method": "compound"}
+AMOUNT_FIELDS = ("initial", "monthly")
 WHOLE_NUMBER = re.compile(r"[0-9]+")
 RATE_NUMBER = re.compile(r"[0-9]+(?:[,.][0-9]{1,2})?")
 GROUPED_AMOUNT = re.compile(r"[0-9]{1,3}([,. ])[0-9]{3}(?:\1[0-9]{3})*")
 METHODS = {"simple": "Simple interest", "compound": "Compound interest"}
 LIMITS = {
-    "initial": (Decimal("0"), Decimal("1000000000000"), "Enter a whole amount between 0 and 1,000,000,000,000 VND."),
-    "monthly": (Decimal("0"), Decimal("10000000000"), "Enter a whole amount between 0 and 10,000,000,000 VND."),
+    "initial": (Decimal("0"), Decimal("1000000000000"), "Enter a whole amount between 0 and 1.000.000.000.000 VND."),
+    "monthly": (Decimal("0"), Decimal("10000000000"), "Enter a whole amount between 0 and 10.000.000.000 VND."),
     "rate": (Decimal("0"), Decimal("100"), "Enter a rate between 0 and 100% with up to two decimal places."),
     "years": (Decimal("1"), Decimal("50"), "Enter a whole number of years between 1 and 50."),
 }
@@ -60,8 +61,12 @@ def calculate(initial: Decimal, monthly: Decimal, rate: Decimal, years: int, met
         return annual
 
 
+def format_dong(value: Decimal) -> str:
+    return f"{value:,.0f}".replace(",", ".")
+
+
 def money(value: Decimal) -> str:
-    return f"{value:,.0f} VND"
+    return f"{format_dong(value)} VND"
 
 
 def read_numbers(fields: dict[str, str]) -> tuple[dict[str, Decimal], dict[str, str]]:
@@ -71,7 +76,7 @@ def read_numbers(fields: dict[str, str]) -> tuple[dict[str, Decimal], dict[str, 
         raw = fields[name].strip()
         if name == "monthly" and not raw:
             raw = "0"
-        if name in {"initial", "monthly"}:
+        if name in AMOUNT_FIELDS:
             raw = raw.replace("\u00a0", " ").replace("\u202f", " ")
             grouped = GROUPED_AMOUNT.fullmatch(raw)
             if grouped:
@@ -94,6 +99,9 @@ def render(fields: dict[str, str], submitted: bool = False) -> bytes:
     if method not in METHODS:
         errors["method"] = "Choose an interest method."
     data = {name: escape(value, quote=True) for name, value in fields.items()}
+    for name in AMOUNT_FIELDS:
+        if name in numbers and fields[name].strip():
+            data[name] = format_dong(numbers[name])
     for name in DEFAULTS:
         data[f"{name}_invalid"] = ' aria-invalid="true"' if name in errors else ""
         data[f"{name}_error"] = errors.get(name, "")
@@ -161,6 +169,10 @@ def render_results(annual: list[Year], method: str, submitted: bool) -> str:
 
 
 class SavingsHandler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-") -> None:
+        if code != "-" and int(code) >= 400:
+            super().log_request(code, size)
+
     def reply(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
