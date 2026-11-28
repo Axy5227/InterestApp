@@ -14,13 +14,17 @@ Open the address printed in the terminal. The local server uses port 8000 by def
 
 ## Host the app
 
-On Streamlit Community Cloud, include `requirements.txt` and the Python, HTML, CSS, and JavaScript files in the repository. Select `app.py` as the entrypoint. To test the Streamlit version locally after installing the requirements, run `python -m streamlit run app.py`.
+On Streamlit Community Cloud, include `requirements.txt`, `translations.json`, and the Python, HTML, CSS, and JavaScript files in the repository. Select `app.py` as the entrypoint. To test the Streamlit version locally after installing the requirements, run `python -m streamlit run app.py`.
 
 On a hosting service that runs `python app.py` directly, the app listens on the service's `PORT` when it is set. To specify the listening address and port manually, run `python app.py --host 0.0.0.0 --port 8000`.
 
 ## Calculate savings
 
-Choose VND, DKK, EUR, or USD, then enter the starting amount, deposit date, and applicable annual rates. Enter a fixed term in whole months or years, up to 50 years, to calculate the maturity date. Leave the withdrawal date blank to calculate through maturity, or enter a date to model an earlier or later withdrawal. For non-term savings, leave the term length blank and enter a withdrawal date. Monthly deposits are optional.
+Use the flags in the header to choose English, Danish, Vietnamese, German, or French. Language and currency are independent settings.
+
+Use the Savings goal page to enter a target amount, annual interest rate, and a target date or term. The estimate compounds monthly and rounds the required monthly deposit up to the currency's smallest unit. Use Show goose to turn the mascot on or off in your browser.
+
+Choose VND, DKK, EUR, or USD, then enter the starting amount, deposit date, and applicable annual rates. Enter a fixed term in whole months or years, up to 100 years (1,200 months), to calculate the maturity date. Keep the withdrawal switch off to calculate through maturity, or turn it on and enter a date to model an earlier or later withdrawal. For non-term savings, leave the term blank and turn on the withdrawal date. Turn on the monthly deposit switch to include regular deposits.
 
 Changing currency preserves the numeric amount and applies the chosen currency's formatting. Use whole amounts for VND, such as `100.000.000`, and up to two decimal places for DKK, EUR, and USD, such as `1.234,56` in DKK or EUR and `1,234.56` in USD. If you switch to VND with a fractional amount, edit it to a whole amount before calculating.
 

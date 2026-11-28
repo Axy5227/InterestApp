@@ -6,6 +6,32 @@ const smallNumbers = [
 ];
 const tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
 const scales = ["", "thousand", "million", "billion", "trillion", "quadrillion", "quintillion", "sextillion"];
+const wordForms = {
+  en: { numbers: smallNumbers, ranks: scales, point: "point" },
+  da: {
+    numbers: "nul en to tre fire fem seks syv otte ni ti elleve tolv tretten fjorten femten seksten sytten atten nitten".split(" "),
+    ranks: ["", "tusind", "million", "milliard", "billion", "billiard", "trillion", "trilliard"],
+    point: "komma",
+  },
+  vi: {
+    numbers: "không một hai ba bốn năm sáu bảy tám chín".split(" "),
+    ranks: ["", "nghìn", "triệu", "tỷ", "nghìn tỷ", "triệu tỷ", "tỷ tỷ", "nghìn tỷ tỷ"],
+    point: "phẩy",
+  },
+  fr: {
+    numbers: "zéro un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize dix-sept dix-huit dix-neuf".split(" "),
+    ranks: ["", "mille", "million", "milliard", "billion", "billiard", "trillion", "trilliard"],
+    point: "virgule",
+  },
+  de: {
+    numbers: "null eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf dreizehn vierzehn fünfzehn sechzehn siebzehn achtzehn neunzehn".split(" "),
+    ranks: ["", "tausend", "Million", "Milliarde", "Billion", "Billiarde", "Trillion", "Trilliarde"],
+    point: "Komma",
+  },
+};
+const danishTens = ["", "", "tyve", "tredive", "fyrre", "halvtreds", "tres", "halvfjerds", "firs", "halvfems"];
+const frenchTens = ["", "", "vingt", "trente", "quarante", "cinquante", "soixante"];
+const germanTens = ["", "", "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig"];
 
 function currencyDetails(option) {
   return { code: option.value, ...option.dataset, places: Number(option.dataset.places) };
@@ -48,20 +74,72 @@ function wordsBelowThousand(value) {
   return words.join(" ");
 }
 
-function amountInWords({ digits, fraction }) {
+function localizedGroup(value, language, scale, followsHigherGroup) {
+  if (language === "en") return wordsBelowThousand(value);
+  const numbers = wordForms[language].numbers;
+  const hundred = Math.floor(value / 100);
+  const rest = value % 100;
+  const units = rest % 10;
+  const ten = Math.floor(rest / 10);
+  if (language === "de") {
+    const prefix = hundred ? (hundred === 1 ? "ein" : numbers[hundred]) + "hundert" : "";
+    if (!rest) return prefix;
+    if (rest === 1 && scale) return prefix + (scale === 1 ? "ein" : "eine");
+    if (rest < 20) return prefix + numbers[rest];
+    return prefix + (units ? (units === 1 ? "ein" : numbers[units]) + "und" : "") + germanTens[ten];
+  }
+  if (language === "da") {
+    const prefix = hundred ? (hundred === 1 ? "et" : numbers[hundred]) + " hundrede" : "";
+    const suffix = rest < 20 ? numbers[rest] : (units ? numbers[units] + "og" : "") + danishTens[ten];
+    return prefix && rest ? prefix + " og " + suffix : prefix || suffix;
+  }
+  if (language === "vi") {
+    const prefix = hundred || followsHigherGroup ? numbers[hundred] + " trăm" : "";
+    const middle = ten > 1 ? numbers[ten] + " mươi" : ten === 1 ? "mười" : prefix && units ? "lẻ" : "";
+    const last = units === 1 && ten > 1 ? "mốt" : units === 5 && ten ? "lăm" : units ? numbers[units] : "";
+    return [prefix, middle, last].filter(Boolean).join(" ");
+  }
+  const prefix = hundred ? (hundred === 1 ? "cent" : numbers[hundred] + " cent" + (!rest && scale !== 1 ? "s" : "")) : "";
+  let suffix = "";
+  if (rest < 20) {
+    suffix = rest ? numbers[rest] : "";
+  } else if (rest < 70) {
+    suffix = frenchTens[ten] + (units === 1 ? " et un" : units ? "-" + numbers[units] : "");
+  } else if (rest < 80) {
+    suffix = "soixante" + (rest === 71 ? " et " : "-") + numbers[rest - 60];
+  } else {
+    suffix = "quatre-vingt" + (rest > 80 ? "-" + numbers[rest - 80] : scale === 1 ? "" : "s");
+  }
+  return [prefix, suffix].filter(Boolean).join(" ");
+}
+
+function amountInWords({ digits, fraction }, language) {
+  const form = wordForms[language];
   const groups = digits.match(/\d{1,3}(?=(?:\d{3})*$)/g);
   const words = [];
   for (const [index, group] of groups.entries()) {
     const value = Number(group);
     if (!value) continue;
-    words.push(wordsBelowThousand(value));
-    const scale = scales[groups.length - index - 1];
-    if (scale) words.push(scale);
+    const scale = groups.length - index - 1;
+    if (language === "da" && value === 1 && scale === 1) {
+      words.push("et");
+    } else if (!(language === "fr" && value === 1 && scale === 1)) {
+      words.push(localizedGroup(value, language, scale, words.length > 0));
+    }
+    if (scale) {
+      let rank = form.ranks[scale];
+      if (value > 1 && scale > 1 && language === "fr") rank += "s";
+      if (value > 1 && scale > 1 && language === "da") rank += "er";
+      if (value > 1 && scale > 1 && language === "de") rank += rank.endsWith("e") ? "n" : "en";
+      if (scale === 1 && language === "de") words[words.length - 1] += rank;
+      else words.push(rank);
+    }
   }
-  if (!words.length) words.push(smallNumbers[0]);
+  if (!words.length) words.push(form.numbers[0]);
   const decimals = (fraction ?? "").replace(/0+$/, "");
-  if (decimals) words.push("point", ...Array.from(decimals, digit => smallNumbers[Number(digit)]));
-  const result = words.join(" ");
+  if (decimals) words.push(form.point, ...Array.from(decimals, digit => form.numbers[Number(digit)]));
+  const joined = words.join(" ");
+  const result = language === "de" ? joined.replace(/tausend (?=[a-zäöüß])/gi, "tausend") : joined;
   return result[0].toUpperCase() + result.slice(1);
 }
 
@@ -121,8 +199,8 @@ function mountAmountField(field, currencySelection, signal) {
   }, { signal });
 }
 
-function mountCurrency(root, selection, fields, resultCurrency, signal) {
-  const help = root.querySelector("#initial-help");
+function mountCurrency(root, selection, fields, resultCurrency, language, t, signal) {
+  const help = root.querySelectorAll("#initial-help, #goal_amount-help");
   const note = root.querySelector("#currency-note");
   const units = root.querySelectorAll("[data-currency-unit]");
   const readouts = fields.map(field => root.querySelector("#" + field.id + "-words"));
@@ -130,19 +208,20 @@ function mountCurrency(root, selection, fields, resultCurrency, signal) {
 
   function updateWords(field, index) {
     const parts = amountParts(field.value, previous);
-    readouts[index].textContent = parts ? amountInWords(parts) : "";
+    readouts[index].textContent = parts ? amountInWords(parts, language) : "";
   }
 
   function updateNote(currency) {
     const fractionalVnd = !currency.places && fields.some(field => {
+      if (field.closest("[hidden]")) return false;
       if (amountParts(field.value, currency)) return false;
       const fraction = amountParts(field.value, { ...currency, places: 2 })?.fraction ?? "";
       return /[1-9]/.test(fraction);
     });
     if (fractionalVnd) {
-      note.textContent = "Enter whole amounts to calculate in VND.";
+      note.textContent = t("whole_vnd");
     } else if (resultCurrency && resultCurrency !== currency.code) {
-      note.textContent = "Calculate savings to update the results in " + currency.code + ".";
+      note.textContent = t("update_currency", { code: currency.code });
     } else {
       note.textContent = "";
     }
@@ -162,7 +241,7 @@ function mountCurrency(root, selection, fields, resultCurrency, signal) {
       field.inputMode = currency.places ? "decimal" : "numeric";
     }
     for (const unit of units) unit.textContent = currency.code;
-    help.textContent = "Enter an amount in " + currency.code + ", e.g. " + currency.example + ".";
+    for (const hint of help) hint.textContent = t("amount_help", { code: currency.code, example: currency.example });
     previous = currency;
     fields.forEach(updateWords);
     updateNote(currency);
@@ -174,10 +253,11 @@ function mountCurrency(root, selection, fields, resultCurrency, signal) {
       updateNote(previous);
     }, { signal });
   });
+  root.querySelector("#monthly-toggle").addEventListener("change", () => updateNote(previous), { signal });
   updateNote(previous);
 }
 
-function mountGrowthChart(container, currency, signal) {
+function mountGrowthChart(container, currency, t, signal) {
   const canvas = container.querySelector("canvas");
   const context = canvas.getContext("2d");
   if (!context) return;
@@ -313,7 +393,7 @@ function mountGrowthChart(container, currency, signal) {
     view = views[name];
     totalLegend.hidden = name !== "total";
     interestLegend.hidden = name !== "interest";
-    scale.textContent = view.unit === 1 ? currency.code : "Each axis unit equals " + printed.format(view.unit) + " " + currency.code;
+    scale.textContent = view.unit === 1 ? currency.code : t("axis_unit", { amount: printed.format(view.unit), code: currency.code });
     draw();
     if (animate && !reducedMotion.matches && typeof canvas.animate === "function") {
       viewAnimation?.cancel();
@@ -361,6 +441,7 @@ function mountSavingsPeriod(root, onWithdrawalChange, signal) {
   const period = root.querySelector("#savings-period");
   const deposit = root.querySelector("#deposit_date");
   const withdrawal = root.querySelector("#withdrawal_date");
+  const withdrawalToggle = root.querySelector("#withdrawal-toggle");
   const maturity = root.querySelector("#maturity_date");
   const length = root.querySelector("#term_length");
   const unit = root.querySelector("#term_unit");
@@ -371,14 +452,27 @@ function mountSavingsPeriod(root, onWithdrawalChange, signal) {
     const valid = /^\d+$/.test(count) && Number(count) >= 1 && Number(count) <= Number(max);
     const end = valid ? addCalendarMonths(deposit.value, Number(count) * Number(months)) : null;
     maturity.value = end?.toISOString().slice(0, 10) ?? "";
-    onWithdrawalChange(withdrawal.value || maturity.value);
+    onWithdrawalChange((withdrawalToggle.checked ? withdrawal.value : "") || maturity.value);
   }
 
   period.addEventListener("input", updatePeriod, { signal });
   updatePeriod();
 }
 
-function mountInterestOptions(root, signal) {
+function mountOptionalFields(root, signal) {
+  for (const toggle of root.querySelectorAll(".optional-toggle [role='switch']")) {
+    const field = root.querySelector("#" + toggle.getAttribute("aria-controls"));
+    const input = field.querySelector("input");
+    function update() {
+      field.hidden = !toggle.checked;
+      input.disabled = !toggle.checked;
+    }
+    toggle.addEventListener("change", update, { signal });
+    update();
+  }
+}
+
+function mountInterestOptions(root, t, signal) {
   const deposit = root.querySelector("#deposit_date");
   const maturity = root.querySelector("#maturity_date");
   const preview = root.querySelector("#rate-preview");
@@ -387,11 +481,6 @@ function mountInterestOptions(root, signal) {
   const payout = root.querySelector("#payout");
   const method = root.querySelector("#interest-method");
   const payoutHelp = root.querySelector("#payout-help");
-  const payoutCopy = {
-    end: "Interest stays in savings until withdrawal and can earn compound interest.",
-    monthly: "Interest is paid out monthly. Any remaining partial-month interest is paid at withdrawal.",
-    beginning: "Interest for the remaining term is paid upfront whenever a deposit is made.",
-  };
 
   function updateRates(withdrawal) {
     const valid = deposit.value && withdrawal && withdrawal >= deposit.value &&
@@ -402,20 +491,20 @@ function mountInterestOptions(root, signal) {
     nonTermField.hidden = Boolean(valid && !nonTermApplies);
     preview.hidden = !valid;
     if (!maturity.value) {
-      preview.textContent = "The non-term rate applies throughout when the maturity date is blank.";
+      preview.textContent = t("no_maturity");
     } else if (!fixedApplies) {
-      preview.textContent = "Early withdrawal uses the non-term rate throughout.";
+      preview.textContent = t("early");
     } else if (!nonTermApplies) {
-      preview.textContent = "The fixed-term rate applies through the withdrawal date.";
+      preview.textContent = t("at_maturity");
     } else {
-      preview.textContent = "The fixed-term rate applies until maturity. The non-term rate applies after that.";
+      preview.textContent = t("after_maturity");
     }
   }
 
   function updatePayout() {
     const value = payout.querySelector("input:checked").value;
     method.hidden = value !== "end";
-    payoutHelp.textContent = payoutCopy[value];
+    payoutHelp.textContent = t("payout_" + value + "_help");
   }
 
   mountSavingsPeriod(root, updateRates, signal);
@@ -425,8 +514,20 @@ function mountInterestOptions(root, signal) {
 
 function mountGoose(root, signal) {
   const goose = root.querySelector(".goose");
+  const toggle = root.querySelector("#goose-toggle");
+  const summary = root.querySelector(".results .balance, .results .empty");
+  const track = document.createElement("div");
+  track.className = "goose-track";
+  track.setAttribute("aria-hidden", "true");
+  summary.append(track);
+  track.append(goose);
+  goose.hidden = false;
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let walk;
+  try {
+    toggle.checked = localStorage.getItem("interestapp-goose") !== "off";
+  } catch {}
+  toggle.closest("label").hidden = false;
 
   function position(point) {
     return "translate(" + point.x + "px, " + point.y + "px)";
@@ -434,10 +535,12 @@ function mountGoose(root, signal) {
 
   function startPatrol() {
     walk?.cancel();
-    const left = 8;
-    const top = 8;
-    const right = Math.max(left, document.documentElement.clientWidth - goose.offsetWidth - 8);
-    const bottom = Math.max(top, window.innerHeight - goose.offsetHeight - 8);
+    track.hidden = !toggle.checked;
+    if (track.hidden) return;
+    const left = 3;
+    const top = 3;
+    const right = Math.max(left, track.clientWidth - goose.offsetWidth - 3);
+    const bottom = Math.max(top, track.clientHeight - goose.offsetHeight - 3);
     const corners = [
       { x: right, y: bottom, facing: "left" },
       { x: left, y: bottom, facing: "right" },
@@ -454,14 +557,15 @@ function mountGoose(root, signal) {
       const to = corners[next];
       goose.dataset.facing = from.facing;
       const duration = Math.max(400, Math.hypot(to.x - from.x, to.y - from.y) * 11);
-      walk = goose.animate(
+      const leg = goose.animate(
         [{ transform: position(from) }, { transform: position(to) }],
         { duration, fill: "forwards", easing: "linear" },
       );
-      walk.finished.then(() => {
-        if (signal.aborted) return;
+      walk = leg;
+      leg.finished.then(() => {
+        if (signal.aborted || walk !== leg) return;
         goose.style.transform = position(to);
-        walk.cancel();
+        leg.cancel();
         walkToNextCorner(next);
       }, () => {});
     }
@@ -469,30 +573,71 @@ function mountGoose(root, signal) {
     walkToNextCorner(0);
   }
 
-  window.addEventListener("resize", startPatrol, { signal });
+  const resize = new ResizeObserver(startPatrol);
+  resize.observe(track);
   reducedMotion.addEventListener("change", startPatrol, { signal });
-  signal.addEventListener("abort", () => walk?.cancel(), { once: true });
+  toggle.addEventListener("change", () => {
+    try {
+      localStorage.setItem("interestapp-goose", toggle.checked ? "on" : "off");
+    } catch {}
+    startPatrol();
+  }, { signal });
+  signal.addEventListener("abort", () => {
+    resize.disconnect();
+    walk?.cancel();
+  }, { once: true });
   startPatrol();
 }
 
 function mountSavings(root, onSubmit) {
   const controller = new AbortController();
   const { signal } = controller;
+  const language = root.querySelector(".shell").lang;
+  const messages = JSON.parse(root.querySelector(".client-translations").textContent);
+  const t = (key, values = {}) => messages[key].replace(/\{(\w+)\}/g, (_, name) => values[name]);
+  const form = root.querySelector("form");
+  const changeLanguage = form.querySelector(".language-submit");
+  for (const flag of root.querySelectorAll(".language-flags a")) {
+    flag.addEventListener("click", event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (flag.getAttribute("aria-current") === "true") return;
+      form.elements.language.value = flag.dataset.language;
+      form.requestSubmit(changeLanguage);
+    }, { signal });
+  }
+  const switchView = form.querySelector('[name="switch_view"]');
+  if (!onSubmit) {
+    const url = new URL(window.location.href);
+    if (form.elements.view.value === "goal") url.searchParams.set("view", "goal");
+    else url.searchParams.delete("view");
+    if (url.href !== window.location.href) window.history.replaceState(null, "", url);
+  }
+  for (const link of root.querySelectorAll(".page-switch a")) {
+    link.addEventListener("click", event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (link.getAttribute("aria-current") === "page") return;
+      switchView.value = link.dataset.view;
+      form.requestSubmit(switchView);
+    }, { signal });
+  }
   const selection = root.querySelector("#currency");
-  const fields = Array.from(root.querySelectorAll("#initial, #monthly"));
+  const fields = Array.from(root.querySelectorAll("#initial, #monthly, #goal_amount, #goal_initial"));
   const chart = root.querySelector(".growth-chart");
+  mountOptionalFields(root, signal);
   for (const field of fields) mountAmountField(field, selection, signal);
-  mountCurrency(root, selection, fields, chart?.dataset.currency, signal);
-  mountInterestOptions(root, signal);
+  mountCurrency(root, selection, fields, chart?.dataset.currency, language, t, signal);
+  mountInterestOptions(root, t, signal);
   mountGoose(root, signal);
   if (chart) {
     const option = Array.from(selection.options).find(option => option.value === chart.dataset.currency);
-    mountGrowthChart(chart, currencyDetails(option), signal);
+    mountGrowthChart(chart, currencyDetails(option), t, signal);
   }
   if (onSubmit) {
-    root.querySelector("form").addEventListener("submit", event => {
+    form.addEventListener("submit", event => {
       event.preventDefault();
-      onSubmit(Object.fromEntries(new FormData(event.currentTarget)));
+      onSubmit(Object.fromEntries(new FormData(form, event.submitter)));
     }, { signal });
     root.querySelector("[autofocus]")?.focus();
   }

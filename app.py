@@ -3,9 +3,11 @@
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP, localcontext
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP, localcontext
 import errno
+from functools import partial
 from html import escape
+from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -15,7 +17,7 @@ import socket
 from string import Template
 import sys
 from typing import Optional
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 
 ROOT = Path(__file__).resolve().parent
@@ -23,34 +25,50 @@ PAGE = Template((ROOT / "index.html").read_text(encoding="utf-8"))
 FRAGMENT = Template(PAGE.template.partition("<body>")[2].partition("</body>")[0])
 STYLES = (ROOT / "style.css").read_bytes()
 SCRIPTS = (ROOT / "app.js").read_bytes()
+TRANSLATIONS = json.loads((ROOT / "translations.json").read_text(encoding="utf-8"))
+LANGUAGES = {"en": "English", "da": "Dansk", "vi": "Tiếng Việt", "de": "Deutsch", "fr": "Français"}
+CLIENT_MESSAGES = (
+    "amount_help", "whole_vnd", "update_currency", "axis_unit", "no_maturity", "early",
+    "at_maturity", "after_maturity", "payout_end_help", "payout_monthly_help", "payout_beginning_help",
+)
+
+
+def translate(language, key, **values):
+    message = TRANSLATIONS[language][key]
+    return message.format(**values) if values else message
+
+
+english = partial(translate, "en")
+
 DEFAULTS = {
-    "initial": "100.000.000", "monthly": "5.000.000", "fixed_rate": "3.5", "non_term_rate": "0.5",
+    "initial": "100.000.000", "monthly": "", "fixed_rate": "3.5", "non_term_rate": "0.5",
     "deposit_date": "", "withdrawal_date": "", "method": "compound",
     "currency": "VND", "payout": "end",
-    "term_length": "", "term_unit": "months",
+    "term_length": "", "term_unit": "months", "language": "en",
+    "view": "savings", "goal_amount": "", "goal_initial": "0", "goal_rate": "3.5",
+    "goal_start": "", "goal_date": "", "goal_length": "", "goal_unit": "months",
+    "monthly_enabled": "0", "withdrawal_enabled": "0",
 }
 AMOUNT_FIELDS = ("initial", "monthly")
+GOAL_AMOUNT_FIELDS = ("goal_amount", "goal_initial")
+VIEWS = ("savings", "goal")
 DATE_FIELDS = ("deposit_date", "withdrawal_date")
 TERM_UNITS = {"months": 1, "years": 12}
-MAX_TERM_MONTHS = 600
+MAX_TERM_YEARS = 100
+MAX_TERM_MONTHS = 12 * MAX_TERM_YEARS
 ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 WHOLE_NUMBER = re.compile(r"[0-9]+")
 RATE_NUMBER = re.compile(r"[0-9]+(?:[,.][0-9]{1,2})?")
 GROUPED_AMOUNT = re.compile(r"[0-9]{1,3}([,. ])[0-9]{3}(?:\1[0-9]{3})*")
-METHODS = {"simple": "Simple interest", "compound": "Compound interest"}
-PAYOUTS = {
-    "monthly": "Monthly interest",
-    "end": "Interest at end of term",
-    "beginning": "Interest at beginning of term",
-}
+METHODS = ("simple", "compound")
+PAYOUTS = ("monthly", "end", "beginning")
 AMOUNT_LIMITS = {"initial": Decimal("1000000000000"), "monthly": Decimal("10000000000")}
-RATE_LABELS = {"fixed_rate": "fixed-term", "non_term_rate": "non-term"}
+RATE_FIELDS = ("fixed_rate", "non_term_rate")
 
 
 @dataclass(frozen=True)
 class Currency:
     code: str
-    name: str
     locale: str
     grouping: str
     decimal: str
@@ -68,10 +86,10 @@ class Currency:
 
 
 CURRENCIES = {currency.code: currency for currency in (
-    Currency("VND", "Vietnamese đồng", "vi-VN", ".", ",", 0),
-    Currency("DKK", "Danish krone", "da-DK", ".", ",", 2),
-    Currency("EUR", "Euro", "de-DE", ".", ",", 2),
-    Currency("USD", "US dollar", "en-US", ",", ".", 2),
+    Currency("VND", "vi-VN", ".", ",", 0),
+    Currency("DKK", "da-DK", ".", ",", 2),
+    Currency("EUR", "de-DE", ".", ",", 2),
+    Currency("USD", "en-US", ",", ".", 2),
 )}
 DEFAULT_CURRENCY = CURRENCIES[DEFAULTS["currency"]]
 
@@ -84,7 +102,7 @@ def add_months(start: date, months: int) -> date:
 
 def default_fields() -> dict[str, str]:
     today = datetime.now(timezone(timedelta(hours=7))).date()
-    return dict(DEFAULTS, deposit_date=today.isoformat())
+    return dict(DEFAULTS, deposit_date=today.isoformat(), goal_start=today.isoformat())
 
 
 @dataclass(frozen=True)
@@ -102,15 +120,15 @@ class Term:
         days = (end - add_months(start, months)).days
         return cls(start, end, months, days)
 
-    def describe(self) -> str:
+    def describe(self, t=english) -> str:
         years, months = divmod(self.months, 12)
         parts = [
-            f"{amount} {unit}{'s' if amount != 1 else ''}"
+            f"{amount} {t(unit if amount == 1 else unit + 's')}"
             for amount, unit in ((years, "year"), (months, "month"), (self.days, "day")) if amount
         ]
         if len(parts) < 2:
-            return parts[0] if parts else "0 days"
-        return f"{', '.join(parts[:-1])} and {parts[-1]}"
+            return parts[0] if parts else f"0 {t('days')}"
+        return f"{', '.join(parts[:-1])} {t('and')} {parts[-1]}"
 
 
 @dataclass(frozen=True)
@@ -241,7 +259,7 @@ def parse_amount(raw: str, currency: Currency) -> Optional[Decimal]:
     return Decimal(f"{whole}.{fraction}" if fraction else whole)
 
 
-def read_numbers(fields: dict[str, str], currency: Currency = DEFAULT_CURRENCY) -> tuple[dict[str, Decimal], dict[str, str]]:
+def read_numbers(fields: dict[str, str], currency: Currency = DEFAULT_CURRENCY, t=english) -> tuple[dict[str, Decimal], dict[str, str]]:
     numbers = {}
     errors = {}
     for name, maximum in AMOUNT_LIMITS.items():
@@ -250,44 +268,43 @@ def read_numbers(fields: dict[str, str], currency: Currency = DEFAULT_CURRENCY) 
             raw = "0"
         number = parse_amount(raw, currency)
         if number is None or number > maximum:
-            kind = "a valid amount" if currency.places else "a whole amount"
-            errors[name] = f"Enter {kind} between 0 and {currency.money(maximum)}."
+            errors[name] = t("invalid_amount" if currency.places else "invalid_whole", max=currency.money(maximum))
         else:
             numbers[name] = number
-    for name, label in RATE_LABELS.items():
+    for name in RATE_FIELDS:
         raw = fields[name].strip()
         if not raw:
             continue
         number = Decimal(raw.replace(",", ".")) if RATE_NUMBER.fullmatch(raw) else None
         if number is None or number > 100:
-            errors[name] = f"Enter a {label} rate between 0 and 100%, with up to two decimal places."
+            errors[name] = t("fixed_invalid" if name == "fixed_rate" else "nonterm_invalid")
         else:
             numbers[name] = number
     return numbers, errors
 
 
-def maturity_after_term(fields: dict[str, str], deposit: Optional[date], errors: dict[str, str]) -> Optional[date]:
+def maturity_after_term(fields: dict[str, str], deposit: Optional[date], errors: dict[str, str], t=english) -> Optional[date]:
     unit = fields["term_unit"]
     if unit not in TERM_UNITS:
-        errors["term_unit"] = "Choose months or years."
+        errors["term_unit"] = t("unit_error")
         return None
     months_per_unit = TERM_UNITS[unit]
     maximum = MAX_TERM_MONTHS // months_per_unit
     raw = fields["term_length"].strip()
     length = int(raw) if WHOLE_NUMBER.fullmatch(raw) else 0
     if not 1 <= length <= maximum:
-        errors["term_length"] = f"Enter a whole number from 1 to {maximum} {unit}."
+        errors["term_length"] = t("term_max", max=maximum, unit=t(unit))
         return None
     if deposit is None:
         return None
     try:
         return add_months(deposit, length * months_per_unit)
     except ValueError:
-        errors["term_length"] = "Choose a term that ends on or before 31 Dec 9999."
+        errors["term_length"] = t("date_overflow", date=readable_date(date.max, t))
         return None
 
 
-def read_dates(fields: dict[str, str], errors: dict[str, str]) -> dict[str, date]:
+def read_dates(fields: dict[str, str], errors: dict[str, str], t=english) -> dict[str, date]:
     dates = {}
     for name in DATE_FIELDS:
         raw = fields[name]
@@ -298,9 +315,9 @@ def read_dates(fields: dict[str, str], errors: dict[str, str]) -> dict[str, date
                 raise ValueError
             dates[name] = date.fromisoformat(raw)
         except ValueError:
-            errors[name] = f"Enter a valid {name.replace('_', ' ')}."
+            errors[name] = t("deposit_invalid" if name == "deposit_date" else "withdrawal_invalid")
     if fields["term_length"].strip():
-        maturity = maturity_after_term(fields, dates.get("deposit_date"), errors)
+        maturity = maturity_after_term(fields, dates.get("deposit_date"), errors, t)
         if maturity is not None:
             dates["maturity_date"] = maturity
             if not fields["withdrawal_date"]:
@@ -308,23 +325,23 @@ def read_dates(fields: dict[str, str], errors: dict[str, str]) -> dict[str, date
     return dates
 
 
-def read_term(dates: dict[str, date], errors: dict[str, str]) -> Optional[Term]:
+def read_term(dates: dict[str, date], errors: dict[str, str], t=english) -> Optional[Term]:
     start = dates.get("deposit_date")
     end = dates.get("withdrawal_date")
     if start is None or end is None:
         return None
     if end < start:
-        errors["withdrawal_date"] = "Choose a withdrawal date on or after the deposit date."
+        errors["withdrawal_date"] = t("withdrawal_early")
         return None
     term = Term.between(start, end)
     if (term.months, term.days) > (MAX_TERM_MONTHS, 0):
-        errors["withdrawal_date"] = "Choose a withdrawal date within 50 years of the deposit date."
+        errors["withdrawal_date"] = t("withdrawal_max", years=MAX_TERM_YEARS)
         return None
     return term
 
 
 def read_rate_plan(numbers: dict[str, Decimal], dates: dict[str, date], term: Term,
-                   errors: dict[str, str]) -> Optional[RatePlan]:
+                   errors: dict[str, str], t=english, language: str = "en") -> Optional[RatePlan]:
     maturity = dates.get("maturity_date")
     fixed_applies = maturity is not None and term.end >= maturity
     non_term_applies = not fixed_applies or term.end != maturity
@@ -333,68 +350,206 @@ def read_rate_plan(numbers: dict[str, Decimal], dates: dict[str, date], term: Te
     if not non_term_applies:
         errors.pop("non_term_rate", None)
     if fixed_applies and "fixed_rate" not in numbers:
-        errors.setdefault("fixed_rate", "Enter the annual fixed-term rate.")
+        errors.setdefault("fixed_rate", t("fixed_required"))
     if non_term_applies and "non_term_rate" not in numbers:
-        errors.setdefault("non_term_rate", "Enter the annual non-term rate.")
+        errors.setdefault("non_term_rate", t("nonterm_required"))
     if errors:
         return None
 
+    def rate_text(rate):
+        value = f"{rate.normalize():f}"
+        return value if language == "en" else value.replace(".", ",")
+
     if maturity is None or term.end < maturity:
         rate = numbers["non_term_rate"]
-        description = f"Non-term rate {rate.normalize():f}%"
-        if maturity is not None:
-            description += " for early withdrawal"
-        return RatePlan(rate, description)
+        key = "early_result" if maturity is not None else "nonterm_result"
+        return RatePlan(rate, t(key, rate=rate_text(rate)))
 
     rate = numbers["fixed_rate"]
-    description = f"Fixed-term rate {rate.normalize():f}%"
     if not non_term_applies:
-        return RatePlan(rate, description)
+        return RatePlan(rate, t("fixed_result", rate=rate_text(rate)))
     next_rate = numbers["non_term_rate"]
-    description += f" until {readable_date(maturity)}, then non-term rate {next_rate.normalize():f}%"
+    description = t("split_result", rate=rate_text(rate), date=readable_date(maturity, t), next=rate_text(next_rate))
     return RatePlan(rate, description, maturity, next_rate)
 
 
+def required_monthly_deposit(target: Decimal, initial: Decimal, term: Term,
+                             plan: RatePlan, currency: Currency) -> Optional[Decimal]:
+    with localcontext() as context:
+        context.prec = 80
+        growth = Decimal(1)
+        contribution_factor = Decimal(0)
+        for period in interest_periods(term):
+            factor = 1 + plan.period_rate(period.start, period.end, period.month_days)
+            growth *= factor
+            contribution_factor = contribution_factor * factor + int(period.full_month)
+        needed = target - initial * growth
+        if needed <= 0:
+            return Decimal(0)
+        if not contribution_factor:
+            return None
+        quantum = Decimal(1).scaleb(-currency.places)
+        return (needed / contribution_factor).quantize(quantum, rounding=ROUND_CEILING)
+
+
+def render_goal(fields, currency, numbers, errors, submitted, t) -> str:
+    empty = f'<section class="card empty"><h2>{t("goal_details")}</h2><p>{t("goal_empty")}</p></section>'
+    if not submitted and not fields["goal_amount"].strip():
+        return empty
+    maximum = AMOUNT_LIMITS["initial"]
+    for name in GOAL_AMOUNT_FIELDS:
+        raw = fields[name].strip()
+        amount = parse_amount(raw or ("0" if name == "goal_initial" else ""), currency)
+        if amount is None or amount > maximum or (name == "goal_amount" and not amount):
+            key = "goal_amount_error" if name == "goal_amount" else "invalid_amount" if currency.places else "invalid_whole"
+            errors[name] = t(key, max=currency.money(maximum))
+        else:
+            numbers[name] = amount
+    raw_rate = fields["goal_rate"].strip()
+    rate = Decimal(raw_rate.replace(",", ".")) if RATE_NUMBER.fullmatch(raw_rate) else None
+    if rate is None or rate > 100:
+        errors["goal_rate"] = t("goal_rate_error")
+
+    dates = {}
+    for name in ("goal_start", "goal_date"):
+        raw = fields[name]
+        if name == "goal_date" and not raw:
+            continue
+        try:
+            if not ISO_DATE.fullmatch(raw):
+                raise ValueError
+            dates[name] = date.fromisoformat(raw)
+        except ValueError:
+            errors[name] = t(name + "_error")
+    start, end = dates.get("goal_start"), dates.get("goal_date")
+    if not fields["goal_date"]:
+        if fields["goal_length"].strip():
+            term_errors = {}
+            end = maturity_after_term({"term_length": fields["goal_length"], "term_unit": fields["goal_unit"]},
+                                      start, term_errors, t)
+            for name, message in term_errors.items():
+                errors[name.replace("term_", "goal_", 1)] = message
+        else:
+            errors["goal_date"] = t("goal_missing_period")
+    if errors or start is None or end is None or rate is None:
+        return empty
+    if end < start:
+        errors["goal_date"] = t("goal_date_range", years=MAX_TERM_YEARS)
+        return empty
+    term = Term.between(start, end)
+    if (term.months, term.days) > (MAX_TERM_MONTHS, 0):
+        errors["goal_date"] = t("goal_date_range", years=MAX_TERM_YEARS)
+        return empty
+
+    target, initial = numbers["goal_amount"], numbers["goal_initial"]
+    plan = RatePlan(rate, "")
+    monthly = required_monthly_deposit(target, initial, term, plan, currency)
+    if monthly is None:
+        errors["goal_date"] = t("goal_no_payments")
+        return empty
+    final = calculate(initial, monthly, term, plan, "compound", currency)[-1]
+    money = currency.money
+    focus = ' autofocus tabindex="-1"' if submitted else ""
+    return f'''
+      <section class="balance" aria-labelledby="balance-title">
+        <h2 id="balance-title"{focus}>{t("goal_monthly")}</h2>
+        <p class="total">{money(monthly)}</p>
+        <p class="result-rate">{t("result_term", term=term.describe(t))}</p>
+        <dl class="breakdown">
+          <div><dt>{t("target_amount")}</dt><dd>{money(target)}</dd></div>
+          <div><dt>{t("goal_projected", date=readable_date(end, t))}</dt><dd>{money(final.balance)}</dd></div>
+          <div><dt>{t("goal_payments")}</dt><dd>{term.months if monthly else 0}</dd></div>
+          <div><dt>{t("earned")}</dt><dd>{money(final.interest)}</dd></div>
+        </dl>
+      </section>'''
+
+
 def render(fields: dict[str, str], submitted: bool = False, *, template: Template = PAGE) -> bytes:
+    monthly_enabled = fields.get("monthly_enabled", "1" if fields.get("monthly") else "0") == "1"
+    withdrawal_enabled = fields.get("withdrawal_enabled", "1" if fields.get("withdrawal_date") else "0") == "1"
     fields = {**DEFAULTS, **fields}
+    savings_fields = dict(fields,
+                          monthly=fields["monthly"] if monthly_enabled else "",
+                          withdrawal_date=fields["withdrawal_date"] if withdrawal_enabled else "")
+    language = fields["language"] if fields["language"] in LANGUAGES else "en"
+    t = partial(translate, language)
+    view = fields["view"] if fields["view"] in VIEWS else "savings"
     code = fields.get("currency") or DEFAULT_CURRENCY.code
     currency = CURRENCIES.get(code, DEFAULT_CURRENCY)
-    numbers, errors = read_numbers(fields, currency)
+    numbers, errors = read_numbers(savings_fields, currency, t) if view == "savings" else ({}, {})
     if code not in CURRENCIES:
-        errors["currency"] = "Choose a supported currency."
-    dates = read_dates(fields, errors)
-    term = read_term(dates, errors)
-    if submitted and term is None and not errors:
-        errors["withdrawal_date"] = "Enter a term length or a withdrawal date."
-    plan = read_rate_plan(numbers, dates, term, errors) if term is not None else None
+        errors["currency"] = t("currency_error")
     method = fields["method"]
     payout = fields.get("payout") or DEFAULTS["payout"]
-    if method not in METHODS:
-        errors["method"] = "Choose an interest method."
+    if view == "savings" and method not in METHODS:
+        errors["method"] = t("method_error")
+    if view == "savings" and payout not in PAYOUTS:
+        errors["payout"] = t("payout_error")
     if payout not in PAYOUTS:
-        errors["payout"] = "Choose an interest payout schedule."
         payout = DEFAULTS["payout"]
+    if method not in METHODS:
+        method = DEFAULTS["method"]
+    if view == "goal":
+        maturity = None
+        results = render_goal(fields, currency, numbers, errors, submitted, t)
+    else:
+        dates = read_dates(savings_fields, errors, t)
+        maturity = dates.get("maturity_date")
+        term = read_term(dates, errors, t)
+        if submitted and withdrawal_enabled and not savings_fields["withdrawal_date"]:
+            errors["withdrawal_date"] = t("withdrawal_invalid")
+        if submitted and term is None and not errors:
+            errors["withdrawal_date"] = t("missing_period")
+        plan = read_rate_plan(numbers, dates, term, errors, t, language) if term is not None else None
+        if errors or term is None or plan is None:
+            results = f'<section class="card empty"><h2>{t("your_savings")}</h2><p>{t("empty")}</p></section>'
+        else:
+            checkpoints = calculate(numbers["initial"], numbers["monthly"], term, plan, method, currency, payout)
+            results = render_results(checkpoints, term, plan, method, submitted, currency, payout, t)
     data = {name: escape(value, quote=True) for name, value in fields.items()}
-    maturity = dates.get("maturity_date")
-    data["maturity_date"] = maturity.isoformat() if maturity is not None else ""
-    data["term_unit_options"] = "\n".join(
-        f'<option value="{unit}" data-months="{months}" data-max="{MAX_TERM_MONTHS // months}"'
-        f'{" selected" if unit == fields["term_unit"] else ""}>{unit.title()}</option>'
-        for unit, months in TERM_UNITS.items()
+    data["language"] = language
+    data.update({f"ui_{key}": escape(message) for key, message in TRANSLATIONS[language].items()})
+    data["view"] = view
+    data["results"] = results
+    data["monthly_checked"] = " checked" if monthly_enabled else ""
+    data["withdrawal_checked"] = " checked" if withdrawal_enabled else ""
+    for option in VIEWS:
+        data[f"{option}_hidden"] = "" if view == option else " hidden"
+        data[f"{option}_current"] = ' aria-current="page"' if view == option else ""
+        data[f"{option}_required"] = " required" if view == option else ""
+    if view == "goal":
+        for key, translation in {"title": "goal_page", "subtitle": "goal_subtitle",
+                                 "details": "goal_details", "calculate": "goal_calculate",
+                                 "method_note": "goal_note"}.items():
+            data[f"ui_{key}"] = escape(t(translation))
+    data["client_translations"] = json.dumps({key: t(key) for key in CLIENT_MESSAGES}).replace("<", "\\u003c")
+    current_language = ' aria-current="true"'
+    data["language_links"] = "\n".join(
+        f'<a href="/?view={view}&amp;lang={code}" data-language="{code}" lang="{code}" '
+        f'aria-label="{label}" title="{label}"{current_language if code == language else ""}>'
+        f'<span class="flag flag-{code}" aria-hidden="true"></span></a>'
+        for code, label in LANGUAGES.items()
     )
+    data["maturity_date"] = maturity.isoformat() if maturity is not None else ""
+    for field in ("term_unit", "goal_unit"):
+        data[f"{field}_options"] = "\n".join(
+            f'<option value="{unit}" data-months="{months}" data-max="{MAX_TERM_MONTHS // months}"'
+            f'{" selected" if unit == fields[field] else ""}>{t(unit + "_option")}</option>'
+            for unit, months in TERM_UNITS.items()
+        )
     data["currency"] = currency.code
     data["amount_inputmode"] = "decimal" if currency.places else "numeric"
-    data["amount_help"] = f"Enter an amount in {currency.code}, e.g. {currency.example}."
+    data["amount_help"] = t("amount_help", code=currency.code, example=currency.example)
     data["currency_options"] = "\n".join(
         f'<option value="{option.code}" data-grouping="{option.grouping}" data-decimal="{option.decimal}" '
         f'data-places="{option.places}" data-locale="{option.locale}" data-example="{option.example}"'
-        f'{" selected" if option == currency else ""}>{option.code} — {option.name}</option>'
+        f'{" selected" if option == currency else ""}>{option.code} — {t(option.code)}</option>'
         for option in CURRENCIES.values()
     )
     for option in PAYOUTS:
         data[f"payout_{option}_checked"] = " checked" if payout == option else ""
-    for name in AMOUNT_FIELDS:
-        if name in numbers and fields[name].strip():
+    for name in (*AMOUNT_FIELDS, *GOAL_AMOUNT_FIELDS):
+        if name in numbers and fields[name].strip() and (name != "monthly" or monthly_enabled):
             data[name] = currency.amount(numbers[name])
     for name in DEFAULTS:
         data[f"{name}_invalid"] = ' aria-invalid="true"' if name in errors else ""
@@ -402,23 +557,19 @@ def render(fields: dict[str, str], submitted: bool = False, *, template: Templat
     for option in METHODS:
         data[f"{option}_checked"] = " checked" if method == option else ""
     data["status"] = ""
-    if errors or term is None or plan is None:
+    if errors:
         focus = ' tabindex="-1" autofocus' if submitted else ""
-        if errors:
-            data["status"] = f'<p class="form-error" role="alert"{focus}>Check the highlighted fields to calculate your savings.</p>'
-        data["results"] = '<section class="card empty"><h2>Your savings</h2><p>Enter a term or withdrawal date to see your balance and interest earned.</p></section>'
-    else:
-        checkpoints = calculate(numbers["initial"], numbers["monthly"], term, plan, method, currency, payout)
-        data["results"] = render_results(checkpoints, term, plan, method, submitted, currency, payout)
+        data["status"] = f'<p class="form-error" role="alert"{focus}>{t("check_fields")}</p>'
     return template.substitute(data).encode("utf-8")
 
 
-def readable_date(day: date) -> str:
-    return f"{day.day} {day:%b} {day.year}"
+def readable_date(day: date, t=english) -> str:
+    month = t("month_names").split()[day.month - 1]
+    return t("date_format", day=day.day, month=month, year=day.year)
 
 
 def render_results(checkpoints: list[Checkpoint], term: Term, plan: RatePlan, method: str, submitted: bool,
-                   currency: Currency, payout: str) -> str:
+                   currency: Currency, payout: str, t=english) -> str:
     money = currency.money
     final = checkpoints[-1]
     with localcontext() as context:
@@ -426,11 +577,11 @@ def render_results(checkpoints: list[Checkpoint], term: Term, plan: RatePlan, me
         before_withdrawal = final.interest_paid - final.payment
         at_withdrawal = final.balance - before_withdrawal
     last_index = len(checkpoints) - 1
-    final_date = readable_date(final.day)
+    final_date = readable_date(final.day, t)
     points = []
     rows = []
     for point in checkpoints:
-        label = readable_date(point.day)
+        label = readable_date(point.day, t)
         points.append({"days": (point.day - term.start).days, "label": label,
                        "balance": str(point.balance), "deposited": str(point.deposited),
                        "interest": str(point.interest),
@@ -443,52 +594,52 @@ def render_results(checkpoints: list[Checkpoint], term: Term, plan: RatePlan, me
         )
     focus = ' autofocus tabindex="-1"' if submitted else ""
     disabled = " disabled" if not last_index else ""
-    effective_method = METHODS[method] if payout == "end" else METHODS["simple"]
+    effective_method = t(method if payout == "end" else "simple")
     return f'''
       <section class="balance" aria-labelledby="balance-title">
-        <h2 id="balance-title"{focus}>Total received by {final_date}</h2>
+        <h2 id="balance-title"{focus}>{t("balance_heading", date=final_date)}</h2>
         <p class="total">{money(final.balance)}</p>
-        <p class="result-method">{effective_method} <span aria-hidden="true">·</span> <span class="result-term">Term: {term.describe()}</span></p>
-        <p class="result-rate">{plan.description}<br>{PAYOUTS[payout]}</p>
+        <p class="result-method">{effective_method} <span aria-hidden="true">·</span> <span class="result-term">{t("result_term", term=term.describe(t))}</span></p>
+        <p class="result-rate">{plan.description}<br>{t("payout_" + payout)}</p>
         <dl class="breakdown">
-          <div><dt><span class="dot deposit"></span>Total deposited</dt><dd>{money(final.deposited)}</dd></div>
-          <div><dt><span class="dot interest"></span>Interest earned</dt><dd>{money(final.interest)}</dd></div>
-          <div><dt>Received before withdrawal</dt><dd>{money(before_withdrawal)}</dd></div>
-          <div><dt>Received at withdrawal</dt><dd>{money(at_withdrawal)}</dd></div>
+          <div><dt><span class="dot deposit"></span>{t("deposited")}</dt><dd>{money(final.deposited)}</dd></div>
+          <div><dt><span class="dot interest"></span>{t("earned")}</dt><dd>{money(final.interest)}</dd></div>
+          <div><dt>{t("before")}</dt><dd>{money(before_withdrawal)}</dd></div>
+          <div><dt>{t("at_withdrawal")}</dt><dd>{money(at_withdrawal)}</dd></div>
         </dl>
       </section>
       <section class="card growth" aria-labelledby="growth-title">
-        <h2 id="growth-title">Savings growth over time</h2>
+        <h2 id="growth-title">{t("growth")}</h2>
         <div class="growth-chart" data-currency="{currency.code}" hidden>
           <fieldset class="chart-views">
-            <legend class="visually-hidden">Chart view</legend>
-            <label><input type="radio" name="chart-view" value="total" checked> Total value</label>
-            <label><input type="radio" name="chart-view" value="interest"> Interest only</label>
+            <legend class="visually-hidden">{t("chart_view")}</legend>
+            <label><input type="radio" name="chart-view" value="total" checked> {t("total_value")}</label>
+            <label><input type="radio" name="chart-view" value="interest"> {t("interest_only")}</label>
           </fieldset>
           <div class="legend" data-total-legend aria-hidden="true">
-            <span><i class="line-key balance-key"></i>Total value</span>
-            <span><i class="line-key deposit-key"></i>Total deposited</span>
+            <span><i class="line-key balance-key"></i>{t("total_value")}</span>
+            <span><i class="line-key deposit-key"></i>{t("deposited")}</span>
           </div>
           <div class="legend" data-interest-legend aria-hidden="true" hidden>
-            <span><i class="line-key interest-key"></i>Interest earned</span>
+            <span><i class="line-key interest-key"></i>{t("earned")}</span>
           </div>
           <p class="chart-scale" aria-hidden="true"></p>
           <canvas class="chart" aria-hidden="true"></canvas>
-          <label class="chart-date" for="chart-date">Explore by date <span class="selected-date">{final_date}</span></label>
+          <label class="chart-date" for="chart-date">{t("explore")} <span class="selected-date">{final_date}</span></label>
           <input id="chart-date" type="range" min="0" max="{last_index}" value="{last_index}" aria-valuetext="{final_date}"{disabled}>
           <dl class="chart-values" aria-live="polite">
-            <div><dt>Total value</dt><dd>{money(final.balance)}</dd></div>
-            <div><dt>Total deposited</dt><dd>{money(final.deposited)}</dd></div>
-            <div><dt>Interest earned</dt><dd>{money(final.interest)}</dd></div>
-            <div><dt>Interest paid out</dt><dd>{money(final.interest_paid)}</dd></div>
+            <div><dt>{t("total_value")}</dt><dd>{money(final.balance)}</dd></div>
+            <div><dt>{t("deposited")}</dt><dd>{money(final.deposited)}</dd></div>
+            <div><dt>{t("earned")}</dt><dd>{money(final.interest)}</dd></div>
+            <div><dt>{t("paid")}</dt><dd>{money(final.interest_paid)}</dd></div>
           </dl>
           <script type="application/json" class="growth-data">{json.dumps(points)}</script>
         </div>
         <details>
-          <summary>View savings breakdown</summary>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Savings breakdown by date">
-            <table><thead><tr><th scope="col">Date</th><th scope="col">Deposited</th>
-            <th scope="col">Total interest</th><th scope="col">Interest payment</th><th scope="col">Total value</th></tr></thead>
+          <summary>{t("view_breakdown")}</summary>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="{t("breakdown_label")}">
+            <table><thead><tr><th scope="col">{t("date")}</th><th scope="col">{t("deposited_short")}</th>
+            <th scope="col">{t("total_interest")}</th><th scope="col">{t("interest_payment")}</th><th scope="col">{t("total_value")}</th></tr></thead>
             <tbody>{"".join(rows)}</tbody></table>
           </div>
         </details>
@@ -500,18 +651,37 @@ class SavingsHandler(BaseHTTPRequestHandler):
         if code != "-" and int(code) >= 400:
             super().log_request(code, size)
 
-    def reply(self, status: int, content_type: str, body: bytes) -> None:
+    def reply(self, status: int, content_type: str, body: bytes, language: Optional[str] = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if language in LANGUAGES:
+            self.send_header("Set-Cookie", f"savings_language={language}; Path=/; SameSite=Lax; Max-Age=31536000")
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        if self.path == "/":
-            self.reply(200, "text/html; charset=utf-8", render(default_fields()))
+        request = urlsplit(self.path)
+        if request.path == "/":
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get("Cookie", ""))
+            except CookieError:
+                cookie.clear()
+            preference = cookie.get("savings_language")
+            fields = default_fields()
+            query = parse_qs(request.query)
+            view = query.get("view", [""])[0]
+            if view in VIEWS:
+                fields["view"] = view
+            language = query.get("lang", [""])[0]
+            if language in LANGUAGES:
+                fields["language"] = language
+            elif preference is not None and preference.value in LANGUAGES:
+                fields["language"] = preference.value
+            self.reply(200, "text/html; charset=utf-8", render(fields), language)
         elif self.path == "/style.css":
             self.reply(200, "text/css; charset=utf-8", STYLES)
         elif self.path == "/app.js":
@@ -535,12 +705,16 @@ class SavingsHandler(BaseHTTPRequestHandler):
             self.send_error(415)
             return
         try:
-            form = parse_qs(self.rfile.read(length).decode("ascii"), keep_blank_values=True, max_num_fields=len(DEFAULTS))
+            form = parse_qs(self.rfile.read(length).decode("ascii"), keep_blank_values=True, max_num_fields=len(DEFAULTS) + 3)
         except ValueError:
             self.send_error(400)
             return
-        fields = {name: form.get(name, [""])[0][:80] for name in DEFAULTS}
-        self.reply(200, "text/html; charset=utf-8", render(fields, submitted=True))
+        fields = {name: form.get(name, [""])[-1][:80] for name in DEFAULTS}
+        requested_view = form.get("switch_view", [""])[0]
+        if requested_view in VIEWS:
+            fields["view"] = requested_view
+        submitted = "change_language" not in form and "switch_view" not in form
+        self.reply(200, "text/html; charset=utf-8", render(fields, submitted=submitted), fields["language"])
 
 
 class SavingsServer(ThreadingHTTPServer):
@@ -583,13 +757,18 @@ def run_http() -> None:
 
 
 def run_streamlit(streamlit) -> None:
-    streamlit.set_page_config(page_title="Bank Savings Calculator", layout="wide")
     saved = getattr(streamlit.session_state.get("savings_calculator"), "fields", None)
     defaults = default_fields()
-    submitted = isinstance(saved, dict)
-    fields = defaults if not submitted else {
+    fields = defaults if not isinstance(saved, dict) else {
         name: str(saved.get(name, value))[:80] for name, value in defaults.items()
     }
+    language = fields["language"] if fields["language"] in LANGUAGES else "en"
+    requested_view = saved.get("switch_view") if isinstance(saved, dict) else None
+    if requested_view in VIEWS:
+        fields["view"] = requested_view
+    streamlit.set_page_config(page_title=translate(language, "goal_page" if fields["view"] == "goal" else "title"),
+                              layout="wide")
+    submitted = isinstance(saved, dict) and "change_language" not in saved and "switch_view" not in saved
     component = streamlit.components.v2.component(
         "savings_calculator",
         html='<div class="savings-host"></div>',
