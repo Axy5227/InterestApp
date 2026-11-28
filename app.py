@@ -25,13 +25,12 @@ STYLES = (ROOT / "style.css").read_bytes()
 SCRIPTS = (ROOT / "app.js").read_bytes()
 DEFAULTS = {
     "initial": "100.000.000", "monthly": "5.000.000", "fixed_rate": "3.5", "non_term_rate": "0.5",
-    "deposit_date": "", "withdrawal_date": "", "maturity_date": "", "method": "compound",
+    "deposit_date": "", "withdrawal_date": "", "method": "compound",
     "currency": "VND", "payout": "end",
-    "period_mode": "date", "term_length": "", "term_unit": "months",
+    "term_length": "", "term_unit": "months",
 }
 AMOUNT_FIELDS = ("initial", "monthly")
-DATE_FIELDS = ("deposit_date", "withdrawal_date", "maturity_date")
-PERIOD_MODES = ("date", "term")
+DATE_FIELDS = ("deposit_date", "withdrawal_date")
 TERM_UNITS = {"months": 1, "years": 12}
 MAX_TERM_MONTHS = 600
 ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -85,8 +84,7 @@ def add_months(start: date, months: int) -> date:
 
 def default_fields() -> dict[str, str]:
     today = datetime.now(timezone(timedelta(hours=7))).date()
-    next_year = add_months(today, 12).isoformat()
-    return dict(DEFAULTS, deposit_date=today.isoformat(), withdrawal_date=next_year)
+    return dict(DEFAULTS, deposit_date=today.isoformat())
 
 
 @dataclass(frozen=True)
@@ -268,7 +266,7 @@ def read_numbers(fields: dict[str, str], currency: Currency = DEFAULT_CURRENCY) 
     return numbers, errors
 
 
-def withdrawal_after_term(fields: dict[str, str], deposit: Optional[date], errors: dict[str, str]) -> Optional[date]:
+def maturity_after_term(fields: dict[str, str], deposit: Optional[date], errors: dict[str, str]) -> Optional[date]:
     unit = fields["term_unit"]
     if unit not in TERM_UNITS:
         errors["term_unit"] = "Choose months or years."
@@ -289,13 +287,11 @@ def withdrawal_after_term(fields: dict[str, str], deposit: Optional[date], error
         return None
 
 
-def read_dates(fields: dict[str, str], errors: dict[str, str], period_mode: str = "date") -> dict[str, date]:
+def read_dates(fields: dict[str, str], errors: dict[str, str]) -> dict[str, date]:
     dates = {}
     for name in DATE_FIELDS:
-        if name == "withdrawal_date" and period_mode == "term":
-            continue
         raw = fields[name]
-        if name == "maturity_date" and not raw:
+        if name == "withdrawal_date" and not raw:
             continue
         try:
             if not ISO_DATE.fullmatch(raw):
@@ -303,10 +299,12 @@ def read_dates(fields: dict[str, str], errors: dict[str, str], period_mode: str 
             dates[name] = date.fromisoformat(raw)
         except ValueError:
             errors[name] = f"Enter a valid {name.replace('_', ' ')}."
-    if period_mode == "term":
-        withdrawal = withdrawal_after_term(fields, dates.get("deposit_date"), errors)
-        if withdrawal is not None:
-            dates["withdrawal_date"] = withdrawal
+    if fields["term_length"].strip():
+        maturity = maturity_after_term(fields, dates.get("deposit_date"), errors)
+        if maturity is not None:
+            dates["maturity_date"] = maturity
+            if not fields["withdrawal_date"]:
+                dates["withdrawal_date"] = maturity
     return dates
 
 
@@ -328,11 +326,6 @@ def read_term(dates: dict[str, date], errors: dict[str, str]) -> Optional[Term]:
 def read_rate_plan(numbers: dict[str, Decimal], dates: dict[str, date], term: Term,
                    errors: dict[str, str]) -> Optional[RatePlan]:
     maturity = dates.get("maturity_date")
-    if maturity is not None and maturity <= term.start:
-        errors["maturity_date"] = "Choose a maturity date after the deposit date."
-    if "maturity_date" in errors:
-        return None
-
     fixed_applies = maturity is not None and term.end >= maturity
     non_term_applies = not fixed_applies or term.end != maturity
     if not fixed_applies:
@@ -369,14 +362,10 @@ def render(fields: dict[str, str], submitted: bool = False, *, template: Templat
     numbers, errors = read_numbers(fields, currency)
     if code not in CURRENCIES:
         errors["currency"] = "Choose a supported currency."
-    period_mode = fields["period_mode"] or DEFAULTS["period_mode"]
-    if period_mode not in PERIOD_MODES:
-        errors["period_mode"] = "Choose a withdrawal date or a term length."
-        period_mode = DEFAULTS["period_mode"]
-    if not fields["withdrawal_date"] and fields["term_length"].strip():
-        period_mode = "term"
-    dates = read_dates(fields, errors, period_mode)
+    dates = read_dates(fields, errors)
     term = read_term(dates, errors)
+    if submitted and term is None and not errors:
+        errors["withdrawal_date"] = "Enter a term length or a withdrawal date."
     plan = read_rate_plan(numbers, dates, term, errors) if term is not None else None
     method = fields["method"]
     payout = fields.get("payout") or DEFAULTS["payout"]
@@ -386,9 +375,8 @@ def render(fields: dict[str, str], submitted: bool = False, *, template: Templat
         errors["payout"] = "Choose an interest payout schedule."
         payout = DEFAULTS["payout"]
     data = {name: escape(value, quote=True) for name, value in fields.items()}
-    if period_mode == "term" and "withdrawal_date" in dates:
-        data["withdrawal_date"] = dates["withdrawal_date"].isoformat()
-    data["period_mode"] = period_mode
+    maturity = dates.get("maturity_date")
+    data["maturity_date"] = maturity.isoformat() if maturity is not None else ""
     data["term_unit_options"] = "\n".join(
         f'<option value="{unit}" data-months="{months}" data-max="{MAX_TERM_MONTHS // months}"'
         f'{" selected" if unit == fields["term_unit"] else ""}>{unit.title()}</option>'
@@ -416,8 +404,9 @@ def render(fields: dict[str, str], submitted: bool = False, *, template: Templat
     data["status"] = ""
     if errors or term is None or plan is None:
         focus = ' tabindex="-1" autofocus' if submitted else ""
-        data["status"] = f'<p class="form-error" role="alert"{focus}>Check the highlighted fields to calculate your savings.</p>'
-        data["results"] = '<section class="card empty"><h2>Your savings</h2><p>Complete the form to see your balance and interest earned.</p></section>'
+        if errors:
+            data["status"] = f'<p class="form-error" role="alert"{focus}>Check the highlighted fields to calculate your savings.</p>'
+        data["results"] = '<section class="card empty"><h2>Your savings</h2><p>Enter a term or withdrawal date to see your balance and interest earned.</p></section>'
     else:
         checkpoints = calculate(numbers["initial"], numbers["monthly"], term, plan, method, currency, payout)
         data["results"] = render_results(checkpoints, term, plan, method, submitted, currency, payout)

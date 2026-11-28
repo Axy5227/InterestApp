@@ -57,28 +57,17 @@
           </fieldset>
           <fieldset class="form-section" id="savings-period">
             <legend>Savings period</legend>
-            <input id="period-mode" type="hidden" name="period_mode" value="$period_mode">
-            <p class="field-error" id="period_mode-error">$period_mode_error</p>
-            <div class="field-pair">
-              <div class="field">
-                <label for="deposit_date">Deposit date</label>
-                <div class="control">
-                  <input id="deposit_date" name="deposit_date" type="date" max="9999-12-31" required value="$deposit_date" aria-describedby="deposit_date-error"$deposit_date_invalid>
-                </div>
-                <p class="field-error" id="deposit_date-error">$deposit_date_error</p>
+            <div class="field">
+              <label for="deposit_date">Deposit date</label>
+              <div class="control">
+                <input id="deposit_date" name="deposit_date" type="date" max="9999-12-31" required value="$deposit_date" aria-describedby="deposit_date-error"$deposit_date_invalid>
               </div>
-              <div class="field" id="withdrawal-date-field">
-                <label for="withdrawal_date">Withdrawal date</label>
-                <div class="control">
-                  <input id="withdrawal_date" name="withdrawal_date" type="date" max="9999-12-31" value="$withdrawal_date" aria-describedby="withdrawal_date-error"$withdrawal_date_invalid>
-                </div>
-                <p class="field-error" id="withdrawal_date-error">$withdrawal_date_error</p>
-              </div>
+              <p class="field-error" id="deposit_date-error">$deposit_date_error</p>
             </div>
             <div id="term-fields">
               <div class="field-pair term-entry">
                 <div class="field">
-                  <label for="term_length">Term length</label>
+                  <label for="term_length">Term length <span class="optional">(optional)</span></label>
                   <div class="control">
                     <input id="term_length" name="term_length" inputmode="numeric" maxlength="3" value="$term_length" aria-describedby="term_length-error"$term_length_invalid>
                   </div>
@@ -94,16 +83,23 @@
                   <p class="field-error" id="term_unit-error">$term_unit_error</p>
                 </div>
               </div>
-              <p class="help" id="term-preview" role="status" hidden></p>
-              <noscript><p class="help">To calculate from a term length, leave the withdrawal date blank.</p></noscript>
             </div>
-            <div class="field">
-              <label for="maturity_date">Maturity date <span class="optional">(optional)</span></label>
-              <div class="control">
-                <input id="maturity_date" name="maturity_date" type="date" max="9999-12-31" value="$maturity_date" aria-describedby="maturity-help maturity_date-error"$maturity_date_invalid>
+            <div class="field-pair">
+              <div class="field">
+                <label for="maturity_date">Maturity date</label>
+                <div class="control">
+                  <input id="maturity_date" type="date" readonly value="$maturity_date" aria-describedby="maturity-help">
+                </div>
+                <p class="help" id="maturity-help">Calculated from the deposit date and term.</p>
               </div>
-              <p class="help" id="maturity-help">Enter the agreed maturity date to use the fixed-term rate. A blank maturity date uses the non-term rate.</p>
-              <p class="field-error" id="maturity_date-error">$maturity_date_error</p>
+              <div class="field">
+                <label for="withdrawal_date">Withdrawal date <span class="optional">(optional)</span></label>
+                <div class="control">
+                  <input id="withdrawal_date" name="withdrawal_date" type="date" max="9999-12-31" value="$withdrawal_date" aria-describedby="withdrawal-help withdrawal_date-error"$withdrawal_date_invalid>
+                </div>
+                <p class="help" id="withdrawal-help">With a term, leave blank to withdraw at maturity.</p>
+                <p class="field-error" id="withdrawal_date-error">$withdrawal_date_error</p>
+              </div>
             </div>
           </fieldset>
           <fieldset class="form-section">
@@ -152,7 +148,7 @@
       </section>
       <div class="results">$results</div>
     </div>
-    <div class="goose" aria-hidden="true" hidden>
+    <div class="goose" aria-hidden="true">
       <div class="goose-bird">
         <i class="goose-foot"></i><i class="goose-foot"></i>
         <i class="goose-body"></i><i class="goose-neck"></i><i class="goose-head"></i>

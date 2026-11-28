@@ -361,58 +361,20 @@ function mountSavingsPeriod(root, onWithdrawalChange, signal) {
   const period = root.querySelector("#savings-period");
   const deposit = root.querySelector("#deposit_date");
   const withdrawal = root.querySelector("#withdrawal_date");
-  const mode = root.querySelector("#period-mode");
+  const maturity = root.querySelector("#maturity_date");
   const length = root.querySelector("#term_length");
   const unit = root.querySelector("#term_unit");
-  const preview = root.querySelector("#term-preview");
-  const dayMilliseconds = 86400000;
 
   function updatePeriod() {
-    const byTerm = mode.value === "term";
-    const { months: factor, max } = unit.selectedOptions[0].dataset;
-    length.required = byTerm;
-    withdrawal.required = !byTerm;
-    if (byTerm) {
-      const count = length.value.trim();
-      const valid = /^\d+$/.test(count) && Number(count) >= 1 && Number(count) <= Number(max);
-      const end = valid ? addCalendarMonths(deposit.value, Number(count) * Number(factor)) : null;
-      withdrawal.value = end?.toISOString().slice(0, 10) ?? "";
-    }
-
-    let message = "";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(deposit.value) && /^\d{4}-\d{2}-\d{2}$/.test(withdrawal.value) &&
-        withdrawal.value >= deposit.value) {
-      const [startYear, startMonth] = deposit.value.split("-").map(Number);
-      const [endYear, endMonth] = withdrawal.value.split("-").map(Number);
-      const end = new Date(withdrawal.value);
-      let months = 12 * (endYear - startYear) + endMonth - startMonth;
-      if (addCalendarMonths(deposit.value, months) > end) months--;
-      const days = (end - addCalendarMonths(deposit.value, months)) / dayMilliseconds;
-      if (!byTerm) length.value = months % Number(factor) === 0 ? String(months / Number(factor)) : "";
-      const parts = [[Math.floor(months / 12), "year"], [months % 12, "month"], [days, "day"]]
-        .filter(([value]) => value > 0)
-        .map(([value, label]) => value + " " + label + (value === 1 ? "" : "s"));
-      message = "Actual term · " + (parts.join(", ") || "0 days");
-    } else if (!byTerm) {
-      length.value = "";
-    }
-    preview.hidden = !message;
-    if (preview.textContent !== message) preview.textContent = message;
-    onWithdrawalChange(withdrawal.value);
+    const count = length.value.trim();
+    const { months, max } = unit.selectedOptions[0].dataset;
+    const valid = /^\d+$/.test(count) && Number(count) >= 1 && Number(count) <= Number(max);
+    const end = valid ? addCalendarMonths(deposit.value, Number(count) * Number(months)) : null;
+    maturity.value = end?.toISOString().slice(0, 10) ?? "";
+    onWithdrawalChange(withdrawal.value || maturity.value);
   }
 
-  period.addEventListener("input", event => {
-    if (event.target === length) mode.value = "term";
-    if (event.target === withdrawal) mode.value = "date";
-    if (event.target === unit && withdrawal.value) {
-      const previous = mode.value;
-      mode.value = "date";
-      updatePeriod();
-      if (previous === "term" && length.value) mode.value = "term";
-      return;
-    }
-    updatePeriod();
-  }, { signal });
+  period.addEventListener("input", updatePeriod, { signal });
   updatePeriod();
 }
 
@@ -464,57 +426,53 @@ function mountInterestOptions(root, signal) {
 function mountGoose(root, signal) {
   const goose = root.querySelector(".goose");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const routes = [
-    { edge: "bottom", fromRight: true },
-    { edge: "top", fromRight: false },
-    { edge: "bottom", fromRight: false },
-    { edge: "top", fromRight: true },
-  ];
-  let routeIndex = 0;
-  let timer;
   let walk;
 
-  function finishVisit() {
-    if (signal.aborted) return;
-    goose.hidden = true;
-    walk?.cancel();
-    walk = undefined;
-    if (!reducedMotion.matches) timer = window.setTimeout(visit, 14000);
+  function position(point) {
+    return "translate(" + point.x + "px, " + point.y + "px)";
   }
 
-  function visit() {
-    if (document.hidden) {
-      timer = window.setTimeout(visit, 3000);
-      return;
-    }
-    const { edge, fromRight } = routes[routeIndex++ % routes.length];
-    const width = document.documentElement.clientWidth;
-    const travel = Math.min(165, width * 0.36);
-    const start = fromRight ? width + 4 : -54;
-    const end = fromRight ? width - travel : travel - 54;
-    goose.dataset.edge = edge;
-    goose.dataset.facing = fromRight ? "left" : "right";
-    goose.hidden = false;
+  function startPatrol() {
+    walk?.cancel();
+    const left = 8;
+    const top = 8;
+    const right = Math.max(left, document.documentElement.clientWidth - goose.offsetWidth - 8);
+    const bottom = Math.max(top, window.innerHeight - goose.offsetHeight - 8);
+    const corners = [
+      { x: right, y: bottom, facing: "left" },
+      { x: left, y: bottom, facing: "right" },
+      { x: left, y: top, facing: "right" },
+      { x: right, y: top, facing: "left" },
+    ];
+    goose.dataset.facing = corners[0].facing;
+    goose.style.transform = position(corners[0]);
+    if (reducedMotion.matches || typeof goose.animate !== "function") return;
 
-    if (reducedMotion.matches || typeof goose.animate !== "function") {
-      goose.style.left = Math.max(0, width - 62) + "px";
-      timer = window.setTimeout(finishVisit, 2500);
-      return;
+    function walkToNextCorner(index) {
+      const from = corners[index];
+      const next = (index + 1) % corners.length;
+      const to = corners[next];
+      goose.dataset.facing = from.facing;
+      const duration = Math.max(400, Math.hypot(to.x - from.x, to.y - from.y) * 11);
+      walk = goose.animate(
+        [{ transform: position(from) }, { transform: position(to) }],
+        { duration, fill: "forwards", easing: "linear" },
+      );
+      walk.finished.then(() => {
+        if (signal.aborted) return;
+        goose.style.transform = position(to);
+        walk.cancel();
+        walkToNextCorner(next);
+      }, () => {});
     }
-    walk = goose.animate([
-      { transform: "translateX(" + start + "px)", opacity: 1 },
-      { transform: "translateX(" + (end + (start - end) * 0.2) + "px)", opacity: 1, offset: 0.8 },
-      { transform: "translateX(" + end + "px)", opacity: 0 },
-    ], { duration: 4400, fill: "forwards" });
-    walk.finished.then(finishVisit, () => {});
+
+    walkToNextCorner(0);
   }
 
-  timer = window.setTimeout(visit, 2300);
-  signal.addEventListener("abort", () => {
-    window.clearTimeout(timer);
-    walk?.cancel();
-    goose.hidden = true;
-  }, { once: true });
+  window.addEventListener("resize", startPatrol, { signal });
+  reducedMotion.addEventListener("change", startPatrol, { signal });
+  signal.addEventListener("abort", () => walk?.cancel(), { once: true });
+  startPatrol();
 }
 
 function mountSavings(root, onSubmit) {

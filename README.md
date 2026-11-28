@@ -20,7 +20,7 @@ On a hosting service that runs `python app.py` directly, the app listens on the 
 
 ## Calculate savings
 
-Choose VND, DKK, EUR, or USD, then enter the starting amount, deposit date, and applicable annual rates. The withdrawal date and term length update together. Enter a date or a term in whole months or years, up to 50 years. If the chosen dates include extra days, the calculator shows the exact duration. The maturity date is a separate, optional input for fixed-term savings. Monthly deposits are optional.
+Choose VND, DKK, EUR, or USD, then enter the starting amount, deposit date, and applicable annual rates. Enter a fixed term in whole months or years, up to 50 years, to calculate the maturity date. Leave the withdrawal date blank to calculate through maturity, or enter a date to model an earlier or later withdrawal. For non-term savings, leave the term length blank and enter a withdrawal date. Monthly deposits are optional.
 
 Changing currency preserves the numeric amount and applies the chosen currency's formatting. Use whole amounts for VND, such as `100.000.000`, and up to two decimal places for DKK, EUR, and USD, such as `1.234,56` in DKK or EUR and `1,234.56` in USD. If you switch to VND with a fractional amount, edit it to a whole amount before calculating.
 
