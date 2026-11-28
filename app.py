@@ -82,7 +82,7 @@ def add_months(start: date, months: int) -> date:
 def default_fields() -> dict[str, str]:
     today = datetime.now(timezone(timedelta(hours=7))).date()
     next_year = add_months(today, 12).isoformat()
-    return dict(DEFAULTS, deposit_date=today.isoformat(), withdrawal_date=next_year, maturity_date=next_year)
+    return dict(DEFAULTS, deposit_date=today.isoformat(), withdrawal_date=next_year)
 
 
 @dataclass(frozen=True)
@@ -194,7 +194,7 @@ def calculate(initial: Decimal, monthly: Decimal, term: Term, plan: RatePlan, me
         deposited = initial
         paid = rounded(initial * remaining[0])
         checkpoints = [Checkpoint(term.start, initial, initial + paid, paid, paid)]
-        interval = 1 if term.months < 12 else 12
+        interval = 1 if term.months <= 24 else 12
         for index, (period, rate) in enumerate(zip(periods, rates), start=1):
             interest_base = balance if compounds else deposited
             if plan.change_date is not None and period.start < plan.change_date < period.end:
@@ -357,10 +357,8 @@ def render(fields: dict[str, str], submitted: bool = False, *, template: Templat
         f'{" selected" if option == currency else ""}>{option.code} — {option.name}</option>'
         for option in CURRENCIES.values()
     )
-    data["payout_options"] = "\n".join(
-        f'<option value="{value}"{" selected" if value == payout else ""}>{label}</option>'
-        for value, label in PAYOUTS.items()
-    )
+    for option in PAYOUTS:
+        data[f"payout_{option}_checked"] = " checked" if payout == option else ""
     for name in AMOUNT_FIELDS:
         if name in numbers and fields[name].strip():
             data[name] = currency.amount(numbers[name])

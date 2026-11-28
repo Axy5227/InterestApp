@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f4f6fa">
+  <meta name="theme-color" content="#f2f6f0">
   <title>Bank Savings Calculator</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/style.css">
@@ -12,8 +12,11 @@
 <body>
   <main class="shell">
     <header class="intro">
-      <h1>Bank Savings Calculator</h1>
-      <p>See how much interest your savings could earn over time.</p>
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <div>
+        <h1>Bank Savings Calculator</h1>
+        <p>See how much interest your savings could earn over time.</p>
+      </div>
     </header>
     <div class="layout">
       <section class="card inputs" aria-labelledby="inputs-title">
@@ -100,24 +103,24 @@
                 <p class="field-error" id="non_term_rate-error">$non_term_rate_error</p>
               </div>
             </div>
+            <fieldset id="payout" aria-describedby="payout-help payout-error"$payout_invalid>
+              <legend>Interest payout</legend>
+              <div class="choice-options payout-options">
+                <label><input type="radio" name="payout" value="monthly"$payout_monthly_checked><span>Monthly</span></label>
+                <label><input type="radio" name="payout" value="end"$payout_end_checked><span>At end</span></label>
+                <label><input type="radio" name="payout" value="beginning"$payout_beginning_checked><span>Upfront</span></label>
+              </div>
+              <p class="help" id="payout-help">Interest stays in savings until withdrawal and can earn compound interest.</p>
+              <p class="field-error" id="payout-error">$payout_error</p>
+            </fieldset>
             <fieldset id="interest-method" aria-describedby="method-error"$method_invalid>
               <legend>Interest method</legend>
-              <div class="method-options">
+              <div class="choice-options">
                 <label><input type="radio" name="method" value="simple" required$simple_checked><span>Simple interest</span></label>
                 <label><input type="radio" name="method" value="compound"$compound_checked><span>Compound interest</span></label>
               </div>
               <p class="field-error" id="method-error">$method_error</p>
-          </fieldset>
-          <div class="field">
-            <label for="payout">Interest payout</label>
-            <div class="control">
-              <select id="payout" name="payout" aria-describedby="payout-help payout-error"$payout_invalid>
-                $payout_options
-              </select>
-            </div>
-            <p class="help" id="payout-help">Interest left in savings can compound. Upfront interest is paid when each deposit is made.</p>
-            <p class="field-error" id="payout-error">$payout_error</p>
-          </div>
+            </fieldset>
           </fieldset>
           <button type="submit">Calculate savings <span aria-hidden="true">→</span></button>
         </form>

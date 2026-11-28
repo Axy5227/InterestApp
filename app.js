@@ -192,6 +192,13 @@ function mountGrowthChart(container, currency, signal) {
   const scale = container.querySelector(".chart-scale");
   const totalLegend = container.querySelector("[data-total-legend]");
   const interestLegend = container.querySelector("[data-interest-legend]");
+  const palette = getComputedStyle(container);
+  const color = name => palette.getPropertyValue(name).trim();
+  const muted = color("--muted");
+  const grid = color("--edge");
+  const guide = color("--chart-guide");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let viewAnimation;
 
   function makeView(series) {
     const maximum = Number(checkpoints[last][series[0].key]);
@@ -207,10 +214,10 @@ function mountGrowthChart(container, currency, signal) {
 
   const views = {
     total: makeView([
-      { key: "balance", color: "#204f90", dash: [] },
-      { key: "deposited", color: "#9b5b18", dash: [5, 5] },
+      { key: "balance", color: color("--chart-balance"), dash: [] },
+      { key: "deposited", color: color("--chart-deposit"), dash: [5, 5] },
     ]),
-    interest: makeView([{ key: "interest", color: "#08766a", dash: [] }]),
+    interest: makeView([{ key: "interest", color: color("--chart-interest"), dash: [] }]),
   };
   let view = views.total;
 
@@ -234,14 +241,14 @@ function mountGrowthChart(container, currency, signal) {
     const x = index => left + checkpoints[index].days * plotWidth / Math.max(1, duration);
     const y = value => bottom - value / view.max * (bottom - top);
 
-    context.fillStyle = "#4a5d75";
+    context.fillStyle = muted;
     context.textBaseline = "middle";
     context.textAlign = "right";
     for (const [index, label] of view.labels.entries()) {
       const lineY = y(view.step * index);
       context.fillText(label, left - 8, lineY);
       context.beginPath();
-      context.strokeStyle = "#dce3ee";
+      context.strokeStyle = grid;
       context.moveTo(left, lineY);
       context.lineTo(left + plotWidth, lineY);
       context.stroke();
@@ -264,7 +271,7 @@ function mountGrowthChart(container, currency, signal) {
     }
 
     context.beginPath();
-    context.strokeStyle = "#71849e";
+    context.strokeStyle = guide;
     context.setLineDash([3, 4]);
     context.moveTo(x(selected), top);
     context.lineTo(x(selected), bottom);
@@ -293,6 +300,7 @@ function mountGrowthChart(container, currency, signal) {
     selected = index;
     const point = checkpoints[selected];
     slider.value = selected;
+    slider.style.setProperty("--range-progress", (selected / last * 100) + "%");
     selectedDate.textContent = point.label;
     slider.setAttribute("aria-valuetext", point.label);
     for (const [index, value] of point.amounts.entries()) {
@@ -301,16 +309,23 @@ function mountGrowthChart(container, currency, signal) {
     draw();
   }
 
-  function showView(name) {
+  function showView(name, animate = false) {
     view = views[name];
     totalLegend.hidden = name !== "total";
     interestLegend.hidden = name !== "interest";
     scale.textContent = view.unit === 1 ? currency.code : "Each axis unit equals " + printed.format(view.unit) + " " + currency.code;
     draw();
+    if (animate && !reducedMotion.matches && typeof canvas.animate === "function") {
+      viewAnimation?.cancel();
+      viewAnimation = canvas.animate(
+        [{ opacity: 0.55, transform: "translateY(3px)" }, { opacity: 1, transform: "translateY(0)" }],
+        { duration: 180, easing: "ease-out" },
+      );
+    }
   }
 
   for (const radio of container.querySelectorAll('[name="chart-view"]')) {
-    radio.addEventListener("change", () => showView(radio.value), { signal });
+    radio.addEventListener("change", () => showView(radio.value, true), { signal });
   }
   slider.addEventListener("input", () => selectDate(Number(slider.value)), { signal });
   canvas.addEventListener("pointerdown", event => {
@@ -322,10 +337,14 @@ function mountGrowthChart(container, currency, signal) {
   }, { signal });
 
   container.hidden = false;
+  slider.style.setProperty("--range-progress", last ? "100%" : "0%");
   showView("total");
   const resize = new ResizeObserver(draw);
   resize.observe(canvas);
-  signal.addEventListener("abort", () => resize.disconnect(), { once: true });
+  signal.addEventListener("abort", () => {
+    resize.disconnect();
+    viewAnimation?.cancel();
+  }, { once: true });
 }
 
 function mountInterestOptions(root, signal) {
@@ -364,8 +383,9 @@ function mountInterestOptions(root, signal) {
   }
 
   function updatePayout() {
-    method.hidden = payout.value !== "end";
-    payoutHelp.textContent = payoutCopy[payout.value];
+    const value = payout.querySelector("input:checked").value;
+    method.hidden = value !== "end";
+    payoutHelp.textContent = payoutCopy[value];
   }
 
   for (const field of [deposit, withdrawal, maturity]) field.addEventListener("input", updateRates, { signal });
